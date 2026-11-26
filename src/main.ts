@@ -1,8 +1,17 @@
+import 'dotenv/config';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
+import { configureApplication } from './app.setup';
+import { validateEnvironment } from './config/env.validation';
 
 async function bootstrap() {
+  const environment = validateEnvironment(process.env);
   const app = await NestFactory.create(AppModule);
-  await app.listen(process.env.PORT ?? 3000);
+  configureApplication(app);
+  await app.listen(environment.PORT);
 }
-void bootstrap();
+
+bootstrap().catch((err: unknown) => {
+  console.error(err);
+  process.exit(1);
+});

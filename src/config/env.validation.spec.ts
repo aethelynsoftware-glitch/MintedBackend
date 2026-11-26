@@ -1,0 +1,24 @@
+import { validateEnvironment } from './env.validation';
+
+describe('validateEnvironment', () => {
+  it('applies the default port to a valid PostgreSQL configuration', () => {
+    expect(
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://minted:secret@localhost:5432/minted',
+      }),
+    ).toMatchObject({
+      DATABASE_URL: 'postgresql://minted:secret@localhost:5432/minted',
+      NODE_ENV: 'development',
+      PORT: 3000,
+    });
+  });
+
+  it('rejects invalid environment values', () => {
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'https://example.test/database',
+        PORT: '70000',
+      }),
+    ).toThrow('Invalid environment configuration');
+  });
+});
