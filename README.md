@@ -5,7 +5,7 @@ TypeScript. PostgreSQL runs locally through Docker Compose.
 
 ## Requirements
 
-- Node.js 22 or newer
+- Node.js 22.12 or newer, or 24 or newer
 - npm
 - Docker with the Compose plugin
 
@@ -15,6 +15,7 @@ TypeScript. PostgreSQL runs locally through Docker Compose.
 npm install
 cp .env.example .env
 docker compose up -d
+npm run db:migrate -- --name init
 ```
 
 Check that PostgreSQL is healthy:
@@ -48,4 +49,6 @@ stores data in the named `postgres_data` volume. Local connection defaults are
 configured in `.env.example`; change them as needed for local development.
 Do not use these development credentials in a deployed environment.
 
-Database schemas and migrations are introduced in the next development step.
+The Prisma schema is in `prisma/schema.prisma`. Use `npm run db:generate` after
+changing it, and `npm run db:migrate -- --name <migration-name>` to create and
+apply a local migration.
