@@ -1,54 +1,166 @@
 # MINTED Backend
 
-Backend API for the MINTED e-commerce platform, built with NestJS and
-TypeScript. PostgreSQL runs locally through Docker Compose.
+NestJS and TypeScript API for the MINTED e-commerce platform. PostgreSQL is
+managed with Prisma.
 
-## Requirements
+## Requirements and local setup
 
 - Node.js 22.12 or newer, or 24 or newer
 - npm
 - Docker with the Compose plugin
 
-## Local setup
-
 ```bash
 npm install
 cp .env.example .env
-docker compose up -d
+# Replace the local-only POSTGRES_PASSWORD before sharing or deploying this file.
+docker compose up -d --wait
 npm run db:migrate -- --name init
-```
-
-Check that PostgreSQL is healthy:
-
-```bash
-docker compose ps
-```
-
-Start the API in watch mode:
-
-```bash
 npm run start:dev
 ```
 
-The API listens on port `3000` by default. Set `PORT` in the shell to use a
-different port.
+PostgreSQL is bound to `127.0.0.1:5432`. `POSTGRES_PASSWORD` is required by
+Compose. The sample value is only for local development. `DATABASE_URL` must
+point to the same database.
 
-## Build, lint, and tests
+## Validation and tests
 
 ```bash
 npm run build
 npm run lint
 npm test
 npm run test:e2e
+DATABASE_URL='postgresql://minted:minted_dev_only@127.0.0.1:5432/minted?schema=public' npm run test:db-constraints
 ```
 
-## Database
+`npm run test:db-constraints` requires all migrations to be applied. It verifies
+that PostgreSQL rejects negative stock and invalid payment/fulfillment states.
 
-The Compose service exposes PostgreSQL only on `127.0.0.1:5432` by default and
-stores data in the named `postgres_data` volume. Local connection defaults are
-configured in `.env.example`; change them as needed for local development.
-Do not use these development credentials in a deployed environment.
+## Schema and order invariants
 
 The Prisma schema is in `prisma/schema.prisma`. Use `npm run db:generate` after
-changing it, and `npm run db:migrate -- --name <migration-name>` to create and
-apply a local migration.
+changing it. Create and apply local migrations with
+`npm run db:migrate -- --name <migration-name>`; deploy recorded migrations with
+`npm run db:migrate:deploy`.
+
+The order state constraint permits only:
+
+| Fulfillment status | Payment status |
+| --- | --- |
+| `PENDING` | `PENDING` |
+| `PROCESSING`, `SHIPPED`, `DELIVERED` | `PAID` |
+| `CANCELLED` | `PENDING`, `FAILED`, `REFUNDED` |
+
+`DELIVERED / REFUNDED` is invalid in this lifecycle; refunds after delivery
+require an explicitly modeled return flow. A failed payment must atomically set
+`CANCELLED / FAILED` and release stock. The database CHECK prevents invalid
+final pairs, while the order/payment service must validate allowed transitions
+and perform the status change, event recording, and stock release in one
+transaction.
+
+For webhook idempotency, insert `(provider, provider_event_id)` into
+`payment_events` with `ON CONFLICT DO NOTHING`; if no row is returned, the event
+was already accepted and its side effects must not run again. For a new event,
+update the order, release stock if required, and set `processed_at` in the same
+transaction.
+
+Orders use `order_counters(year, last_value)`. Within the same transaction that
+creates an order, allocate a number with:
+
+```sql
+INSERT INTO order_counters (year, last_value, updated_at)
+VALUES ($1, 1, now())
+ON CONFLICT (year)
+DO UPDATE SET
+    last_value = order_counters.last_value + 1,
+    updated_at = now()
+RETURNING last_value;
+```
+
+Format the result as `ORD-YYYY-XXXX`; the counter row and order insert must
+commit or roll back together. The schema caps the counter at 9,999 per year.
+`stock_deducted_at` records the successful reservation/deduction, and
+`stock_released_at` is set in the same transaction that restores stock. Release
+only when deduction exists and release is still null, making duplicate failure
+or cancellation handling idempotent.
+
+Email uniqueness is case-insensitive through unique indexes on `lower(email)`
+for users and newsletter subscribers. Auth and newsletter services must trim
+and lowercase email addresses before lookups and writes.
+
+Database CHECK constraints also enforce nonnegative stock and product prices,
+`compare_at_price >= price`, positive order/cart quantities, review ratings from
+1 to 5, nonnegative order amounts, and
+`total = subtotal + shipping_cost - discount_amount`. Keep the hand-written
+constraints in the migration when changing the Prisma schema.
+
+Products are archived by setting `status = ARCHIVED`; hard deletion of products
+is prohibited. Cascades from products to variants/images combined with
+`RESTRICT` on order items protect historical sales.
+
+`store_settings` permits only the row with `id = 1`, and the migration inserts
+that singleton. Commit 3 should upsert its demo/default values rather than
+create another row.
+
+## Tenant isolation
+
+MINTED uses one API deployment and one PostgreSQL database per customer. There
+is no `tenant_id`; each instance is isolated by its own deployment, database,
+credentials, and Compose project. For each customer, create a separate env
+file and change `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`,
+`POSTGRES_PORT`, `DATABASE_URL`, and the API `PORT` as needed. Do not reuse
+credentials. For an API container on the same Compose network, set
+`DATABASE_URL` to use the database service name (`postgres:5432`); host-run
+development uses `127.0.0.1:${POSTGRES_PORT}`.
+
+Build the migration and production images once:
+
+```bash
+docker build --target migration -t minted-backend-migration .
+docker build --target production -t minted-backend .
+```
+
+For each new local customer, configure a separate env file and project name.
+Set `DATABASE_URL` to
+`postgresql://<user>:<password>@postgres:5432/<db>?schema=public` for containers
+on that Compose network, then run:
+
+```bash
+docker compose --env-file .env.customer-a -p minted-customer-a up -d --wait
+docker run --rm --env-file .env.customer-a --network minted-customer-a_default minted-backend-migration
+docker run -d --name minted-customer-a-api --restart unless-stopped \
+  --env-file .env.customer-a --network minted-customer-a_default \
+  -p 127.0.0.1:3101:3000 minted-backend
+```
+
+Use a unique host port for each API deployment. Repeat with a unique env file,
+Compose project, database, and credentials for every customer.
+
+## Docker images and Prisma CLI risk
+
+Build the runtime image with `docker build --target production -t minted-backend .`.
+It installs production dependencies without scripts or peer auto-installation
+and asserts that the Prisma CLI is absent. Build the migration image separately
+with `docker build --target migration -t minted-backend-migration .`; that stage
+contains the Prisma CLI and runs `prisma migrate deploy`.
+
+Prisma CLI 7 pulls in `effect` through `@prisma/config`. The API's generated
+Prisma client uses the PostgreSQL driver adapter and does not load `effect` at
+runtime. `effect` is pinned to patched version `3.22.1` via npm overrides; keep
+the override and audit Prisma CLI dependencies when upgrading. The production
+image excludes the CLI, while the migration image intentionally includes it.
+
+## Planned schema and service commits
+
+| Models / behavior | Schema commit | Service/API commit |
+| --- | --- | --- |
+| Addresses | Commit B | New Commit 18: customer profile/address API |
+| Carts and cart items | Commit B | Commit 8 (must precede cart endpoints) |
+| Reviews, wishlists, newsletter subscribers | Commit B | New Commit 18 |
+| Store settings | Commit B | Commit 15 |
+| Payment events | Commit B | Commit 10 |
+| Order counters and stock markers | Commit B | Commit 9 |
+
+Guest cart session IDs must be generated from at least 32 cryptographically
+random bytes; `expires_at` supports cleanup. The seed commit initializes the
+single `store_settings` row. Commit 4 must extend Zod environment validation to
+require `JWT_SECRET` with at least 32 characters and no default value.
