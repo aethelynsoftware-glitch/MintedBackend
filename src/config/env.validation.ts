@@ -13,6 +13,21 @@ const environmentSchema = z.object({
         value.startsWith('postgresql://') || value.startsWith('postgres://'),
       'must be a PostgreSQL connection URL',
     ),
+  JWT_SECRET: z.string().min(32),
+  CORS_ORIGIN: z
+    .string()
+    .url()
+    .refine(
+      (value) => value !== '*',
+      'must be an explicit origin, not a wildcard',
+    )
+    .refine((value) => {
+      if (!URL.canParse(value)) {
+        return false;
+      }
+      const origin = new URL(value);
+      return origin.origin === value && origin.pathname === '/';
+    }, 'must be an origin without a path, query, or fragment'),
 });
 
 export type AppEnvironment = z.infer<typeof environmentSchema>;

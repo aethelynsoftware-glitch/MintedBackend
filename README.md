@@ -64,8 +64,31 @@ NODE_ENV=production npx tsx prisma/seed.ts --allow-production
 Admin password hashes use Argon2id with `memoryCost: 19456` KiB (`19 MiB`),
 `timeCost: 2`, `parallelism: 1`, and `hashLength: 32` bytes. The reusable
 implementation is `src/security/password-hasher.ts`; the same function is
-intended for registration in Commit 4. Never commit admin credentials or use
-demo credentials outside local development.
+used for registration and login rehashing. Never commit admin credentials or
+use demo credentials outside local development.
+
+## Authentication
+
+Set `JWT_SECRET` to a random secret of at least 32 characters and configure
+`CORS_ORIGIN` as the exact frontend origin for the environment. The API rejects
+missing secrets and wildcard or path-bearing origins. For local setup, create a
+secret with `openssl rand -base64 32`.
+
+The authentication routes are `/api/v1/auth/register`, `/login`, `/refresh`,
+`/logout`, and `/me`. Fetch `/api/v1/auth/csrf` before state-changing requests;
+send the returned token in `X-CSRF-Token` and retain the `minted_csrf` cookie.
+Production uses credentialed CORS for the configured origin, `SameSite=None`
+and `Secure` cookies for cross-site frontend/API deployments. Development uses
+`SameSite=Lax` and non-Secure cookies. Access cookies expire in 15 minutes;
+refresh cookies expire in 7 days and are rotated. Refresh tokens are stored
+only as SHA-256 hashes in `refresh_tokens`, with expiry, revocation, and
+replacement linkage. Access-token claims include `userId`, `email`, and `role`.
+Passwords must be 12–128 characters and are hashed with Argon2id.
+
+The following backend concerns are intentionally deferred: persisted size
+`sort_order` and size normalization, a `REFUND_PENDING` order/payment state for
+asynchronous gateway refunds, and deterministic ordering when locking variant
+rows during checkout.
 
 The seed mirrors the apparel and sneaker products in the frontend mock catalog.
 Badges map to the Prisma enum, and sizes are stored as strings. Variant stock is

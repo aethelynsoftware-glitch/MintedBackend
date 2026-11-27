@@ -1,0 +1,244 @@
+import {
+  ConflictException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import type { Prisma } from '../../generated/prisma/client';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import * as argon2 from 'argon2';
+import type { PrismaService } from '../database/prisma.service';
+import { hashPassword } from '../security/password-hasher';
+import { LoginDto } from './dto/login.dto';
+import { RegisterDto } from './dto/register.dto';
+
+const DUMMY_PASSWORD_HASH =
+  '$argon2id$v=19$m=19456,t=2,p=1$p+3QHSaJzL4njxSsh8Hcnw$tju81i2s1uuZ6aY4F5OYNnG4ZxkIqKkg8ID83OebElQ';
+const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isUniqueConstraintError(error: unknown): error is { code: 'P2002' } {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'P2002'
+  );
+}
+
+export interface PublicUser {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  role: 'CUSTOMER' | 'ADMIN';
+}
+
+export interface AuthSession {
+  accessToken: string;
+  refreshToken: string;
+  user: PublicUser;
+}
+
+@Injectable()
+export class AuthService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly jwtService: JwtService,
+  ) {}
+
+  async register(dto: RegisterDto): Promise<AuthSession> {
+    const email = dto.email.trim().toLowerCase();
+    let user;
+
+    try {
+      user = await this.prisma.user.create({
+        data: {
+          email,
+          passwordHash: await hashPassword(dto.password),
+          firstName: dto.firstName.trim(),
+          lastName: dto.lastName.trim(),
+        },
+      });
+    } catch (error: unknown) {
+      if (isUniqueConstraintError(error)) {
+        throw new ConflictException('Ya existe una cuenta con ese email');
+      }
+      throw error;
+    }
+
+    return this.createSession(this.toPublicUser(user));
+  }
+
+  async login(dto: LoginDto): Promise<AuthSession> {
+    const email = dto.email.trim().toLowerCase();
+    const user = await this.prisma.user.findFirst({
+      where: { email: { equals: email, mode: 'insensitive' } },
+    });
+    const hash = user?.passwordHash ?? DUMMY_PASSWORD_HASH;
+    const passwordMatches = await argon2.verify(hash, dto.password);
+
+    if (!user || !passwordMatches) {
+      throw new UnauthorizedException('Email o contraseña incorrectos');
+    }
+
+    if (
+      argon2.needsRehash(user.passwordHash, {
+        memoryCost: 19_456,
+        timeCost: 2,
+        parallelism: 1,
+      })
+    ) {
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash: await hashPassword(dto.password) },
+      });
+    }
+
+    return this.createSession(this.toPublicUser(user));
+  }
+
+  async refresh(rawToken: string | undefined): Promise<AuthSession> {
+    if (!rawToken) {
+      throw new UnauthorizedException('Refresh token inválido');
+    }
+
+    const tokenHash = this.hashToken(rawToken);
+    const now = new Date();
+    const session = await this.prisma.$transaction(async (transaction) => {
+      const current = await transaction.refreshToken.findUnique({
+        where: { tokenHash },
+        include: { user: true },
+      });
+
+      if (!current || current.revokedAt || current.expiresAt <= now) {
+        throw new UnauthorizedException('Refresh token inválido');
+      }
+
+      const revoked = await transaction.refreshToken.updateMany({
+        where: {
+          id: current.id,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { revokedAt: now },
+      });
+      if (revoked.count !== 1) {
+        throw new UnauthorizedException('Refresh token inválido');
+      }
+
+      const next = await this.createRefreshToken(
+        transaction,
+        current.userId,
+        current.familyId,
+        now,
+      );
+      await transaction.refreshToken.update({
+        where: { id: current.id },
+        data: { replacedById: next.id },
+      });
+
+      return { user: this.toPublicUser(current.user), refreshToken: next.raw };
+    });
+
+    return {
+      ...(await this.signAccessToken(session.user)),
+      refreshToken: session.refreshToken,
+      user: session.user,
+    };
+  }
+
+  async logout(rawToken: string | undefined): Promise<void> {
+    if (!rawToken) {
+      return;
+    }
+
+    await this.prisma.refreshToken.updateMany({
+      where: {
+        tokenHash: this.hashToken(rawToken),
+        revokedAt: null,
+      },
+      data: { revokedAt: new Date() },
+    });
+  }
+
+  async getCurrentUser(userId: string): Promise<PublicUser> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        role: true,
+      },
+    });
+    if (!user) {
+      throw new UnauthorizedException('Autenticación requerida');
+    }
+    return user;
+  }
+
+  private async createSession(user: PublicUser): Promise<AuthSession> {
+    const now = new Date();
+    const refresh = await this.prisma.$transaction((transaction) =>
+      this.createRefreshToken(transaction, user.id, randomUUID(), now),
+    );
+
+    return {
+      ...(await this.signAccessToken(user)),
+      refreshToken: refresh.raw,
+      user,
+    };
+  }
+
+  private async signAccessToken(
+    user: PublicUser,
+  ): Promise<{ accessToken: string }> {
+    return {
+      accessToken: await this.jwtService.signAsync({
+        userId: user.id,
+        email: user.email,
+        role: user.role,
+      }),
+    };
+  }
+
+  private async createRefreshToken(
+    transaction: Prisma.TransactionClient,
+    userId: string,
+    familyId: string,
+    now: Date,
+  ): Promise<{ id: string; raw: string }> {
+    const raw = randomBytes(32).toString('base64url');
+    const row = await transaction.refreshToken.create({
+      data: {
+        userId,
+        tokenHash: this.hashToken(raw),
+        familyId,
+        expiresAt: new Date(now.getTime() + REFRESH_TOKEN_TTL_MS),
+      },
+      select: { id: true },
+    });
+    return { id: row.id, raw };
+  }
+
+  private hashToken(token: string): string {
+    return createHash('sha256').update(token).digest('hex');
+  }
+
+  private toPublicUser(user: {
+    id: string;
+    email: string;
+    firstName: string;
+    lastName: string;
+    role: 'CUSTOMER' | 'ADMIN';
+  }): PublicUser {
+    return {
+      id: user.id,
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      role: user.role,
+    };
+  }
+}

@@ -5,11 +5,14 @@ describe('validateEnvironment', () => {
     expect(
       validateEnvironment({
         DATABASE_URL: 'postgresql://minted:secret@localhost:5432/minted',
+        JWT_SECRET: 'test-secret-that-is-at-least-thirty-two-characters',
+        CORS_ORIGIN: 'http://localhost:5173',
       }),
     ).toMatchObject({
       DATABASE_URL: 'postgresql://minted:secret@localhost:5432/minted',
       NODE_ENV: 'development',
       PORT: 3000,
+      CORS_ORIGIN: 'http://localhost:5173',
     });
   });
 
@@ -18,6 +21,8 @@ describe('validateEnvironment', () => {
       validateEnvironment({
         DATABASE_URL: 'https://example.test/database',
         PORT: '70000',
+        JWT_SECRET: 'short',
+        CORS_ORIGIN: '*',
       }),
     ).toThrow('Invalid environment configuration');
   });
