@@ -29,11 +29,12 @@ npm run build
 npm run lint
 npm test
 npm run test:e2e
-DATABASE_URL='postgresql://minted:minted_dev_only@127.0.0.1:5432/minted?schema=public' npm run test:db-constraints
+TEST_DATABASE_URL='postgresql://minted:minted_dev_only@127.0.0.1:5432/minted_test?schema=public' npm run test:db:integration
 ```
 
-`npm run test:db-constraints` requires all migrations to be applied. It verifies
-that PostgreSQL rejects negative stock and invalid payment/fulfillment states.
+The PostgreSQL integration tests require a separate `minted_test` database with
+all migrations applied. They roll each fixture transaction back so test data
+is cleaned after every case.
 
 ## Schema and order invariants
 
@@ -66,19 +67,28 @@ implementation is `src/security/password-hasher.ts`; the same function is
 intended for registration in Commit 4. Never commit admin credentials or use
 demo credentials outside local development.
 
-The seed mirrors the clothing products in the frontend mock catalog and maps
-badges and apparel sizes to the Prisma enums. The sneakers are intentionally
-omitted: their EU sizes 39–43 are not representable by the current apparel-only
-`ProductSize` enum. Variant stock is distributed across sizes and colors; cargo
-trousers and the bomber include zero-stock and low-stock variants. The seed
-also upserts the singleton store settings with a `$100.00` free-shipping
-threshold and `$9.99` standard shipping.
+The seed mirrors the apparel and sneaker products in the frontend mock catalog.
+Badges map to the Prisma enum, and sizes are stored as strings. Variant stock is
+distributed across sizes and colors; cargo trousers and the bomber include
+zero-stock and low-stock variants. The seed also upserts the singleton store
+settings with a `$100.00` free-shipping threshold and `$9.99` standard shipping.
 
 PostgreSQL constraint integration tests require a migrated database:
 
 ```bash
-DATABASE_URL='postgresql://minted:minted_dev_only@127.0.0.1:5432/minted?schema=public' npm run test:db:integration
+createdb minted_test
+DATABASE_URL='postgresql://minted:minted_dev_only@127.0.0.1:5432/minted_test?schema=public' npx prisma migrate deploy
+TEST_DATABASE_URL='postgresql://minted:minted_dev_only@127.0.0.1:5432/minted_test?schema=public' npm run test:db:integration
 ```
+
+The test runner refuses to connect unless the database name is exactly
+`minted_test`. Each integration test opens a transaction and rolls it back,
+including on CHECK violation, keeping the test database free of fixture data.
+
+Product variant and order-item sizes use `VARCHAR(16)` with a database format
+CHECK. The service validates allowed sizes by product category (for example
+XS–XL for apparel and 39–43 for sneakers); the category-specific list is
+business logic rather than a database enum.
 
 The order state constraint permits only:
 
@@ -177,8 +187,9 @@ Compose project, database, and credentials for every customer.
 ## Docker images and Prisma CLI risk
 
 Build the runtime image with `docker build --target production -t minted-backend .`.
-It installs production dependencies without scripts or peer auto-installation
-and asserts that the Prisma CLI is absent. Build the migration image separately
+It installs production dependencies without scripts, removes the optional Prisma
+CLI that npm may auto-install as a peer, and asserts that the CLI is absent.
+Build the migration image separately
 with `docker build --target migration -t minted-backend-migration .`; that stage
 contains the Prisma CLI and runs `prisma migrate deploy`.
 
@@ -187,6 +198,9 @@ Prisma client uses the PostgreSQL driver adapter and does not load `effect` at
 runtime. `effect` is pinned to patched version `3.22.1` via npm overrides; keep
 the override and audit Prisma CLI dependencies when upgrading. The production
 image excludes the CLI, while the migration image intentionally includes it.
+`@prisma/client` declares `prisma` as an optional peer, and npm can install that
+development-only CLI even with `--omit=dev`. The production image explicitly
+removes the CLI and fails its build if the executable remains.
 
 ## Planned schema and service commits
 

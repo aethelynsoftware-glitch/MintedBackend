@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 
 describe('PostgreSQL CHECK constraints', () => {
-  const connectionString = process.env.DATABASE_URL;
-  const client = new Client({ connectionString });
+  const connectionString = process.env.TEST_DATABASE_URL;
+  let client: Client;
   let categoryId: string;
   let productId: string;
   let variantId: string;
@@ -12,10 +12,18 @@ describe('PostgreSQL CHECK constraints', () => {
   beforeAll(async () => {
     if (!connectionString) {
       throw new Error(
-        'DATABASE_URL is required for database integration tests',
+        'TEST_DATABASE_URL is required for database integration tests',
       );
     }
 
+    const databaseName = new URL(connectionString).pathname.slice(1);
+    if (databaseName !== 'minted_test') {
+      throw new Error(
+        `Database integration tests require minted_test, got ${databaseName}`,
+      );
+    }
+
+    client = new Client({ connectionString });
     await client.connect();
   });
 
@@ -66,7 +74,9 @@ describe('PostgreSQL CHECK constraints', () => {
   });
 
   afterAll(async () => {
-    await client.end();
+    if (client) {
+      await client.end();
+    }
   });
 
   async function expectCheckViolation(query: string, values: unknown[]) {
@@ -94,6 +104,15 @@ describe('PostgreSQL CHECK constraints', () => {
     await expectCheckViolation(
       `UPDATE product_variants
        SET stock_quantity = -1
+       WHERE id = $1`,
+      [variantId],
+    );
+  });
+
+  it('rejects sizes outside the database format', async () => {
+    await expectCheckViolation(
+      `UPDATE product_variants
+       SET size = 'EU 39'
        WHERE id = $1`,
       [variantId],
     );

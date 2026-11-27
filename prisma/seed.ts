@@ -4,7 +4,6 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient, Prisma } from '../generated/prisma/client';
 import {
   ProductBadge,
-  ProductSize,
   ProductStatus,
   UserRole,
 } from '../generated/prisma/enums';
@@ -30,7 +29,7 @@ type DemoProduct = {
   reviewsCount: number;
   status: ProductStatus;
   description: string;
-  sizes: ProductSize[];
+  sizes: string[];
   colors: { name: string; hex: string }[];
 };
 
@@ -52,13 +51,7 @@ const catalog: DemoProduct[] = [
     status: ProductStatus.ACTIVE,
     description:
       'Camiseta oversized confeccionada en algodón 100% premium peinado. Caída estructurada y suave al tacto.',
-    sizes: [
-      ProductSize.XS,
-      ProductSize.S,
-      ProductSize.M,
-      ProductSize.L,
-      ProductSize.XL,
-    ],
+    sizes: ['XS', 'S', 'M', 'L', 'XL'],
     colors: [
       { name: 'Blanco', hex: '#FFFFFF' },
       { name: 'Negro', hex: '#000000' },
@@ -82,7 +75,7 @@ const catalog: DemoProduct[] = [
     status: ProductStatus.ACTIVE,
     description:
       'Sudadera con capucha en felpa francesa de 400 gsm. Corte holgado sin cordones para estética limpia.',
-    sizes: [ProductSize.S, ProductSize.M, ProductSize.L, ProductSize.XL],
+    sizes: ['S', 'M', 'L', 'XL'],
     colors: [
       { name: 'Negro', hex: '#000000' },
       { name: 'Gris', hex: '#808080' },
@@ -106,7 +99,7 @@ const catalog: DemoProduct[] = [
     status: ProductStatus.ACTIVE,
     description:
       'Pantalón cargo de sarga técnica de algodón con bolsillos invisibles y cintura elástica ajustable.',
-    sizes: [ProductSize.S, ProductSize.M, ProductSize.L],
+    sizes: ['S', 'M', 'L'],
     colors: [
       { name: 'Negro', hex: '#000000' },
       { name: 'Beige', hex: '#D4C5B0' },
@@ -129,7 +122,7 @@ const catalog: DemoProduct[] = [
     status: ProductStatus.ACTIVE,
     description:
       'Camisa de lino puro 100% transpirable con botones de madera reciclada. Cuello mao contemporáneo.',
-    sizes: [ProductSize.S, ProductSize.M, ProductSize.L, ProductSize.XL],
+    sizes: ['S', 'M', 'L', 'XL'],
     colors: [
       { name: 'Blanco', hex: '#FFFFFF' },
       { name: 'Beige', hex: '#D4C5B0' },
@@ -152,8 +145,28 @@ const catalog: DemoProduct[] = [
     status: ProductStatus.ACTIVE,
     description:
       'Chaqueta ligera cortavientos resistente al agua. Cierre de cremallera metálica YKK oculta.',
-    sizes: [ProductSize.M, ProductSize.L, ProductSize.XL],
+    sizes: ['M', 'L', 'XL'],
     colors: [{ name: 'Negro', hex: '#000000' }],
+  },
+  {
+    name: 'Sneakers Urbanos Blancos',
+    sku: 'MNT-SNK-004',
+    slug: 'sneakers-urbanos-blancos',
+    price: '120.00',
+    category: 'Accesorios',
+    stock: 8,
+    image:
+      'https://images.unsplash.com/photo-1544441893-675973e31985?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHw5fHxtaW5pbWFsJTIwZmFzaGlvbiUyMGNsb3RoaW5nJTIwcHJvZHVjdHN8ZW58MXx8fHwxNzc4MjcyMjg4fDA&ixlib=rb-4.1.0&q=80&w=1080',
+    imageHover:
+      'https://images.unsplash.com/photo-1578909541713-3451b5400dbc?crop=entropy&cs=tinysrgb&fit=max&fm=jpg&ixid=M3w3Nzg4Nzd8MHwxfHNlYXJjaHwxfHxtaW5pbWFsJTIwZmFzaGlvbiUyMGNsb3RoaW5nJTIwcHJvZHVjdHN8ZW58MXx8fHwxNzc4MjcyMjg4fDA&ixlib=rb-4.1.0&q=80&w=1080',
+    badge: ProductBadge.NUEVO,
+    rating: '4.80',
+    reviewsCount: 76,
+    status: ProductStatus.ACTIVE,
+    description:
+      'Zapatillas de piel lisa con suela de caucho vulcanizado ecológico. Plantilla ortopédica ergonómica.',
+    sizes: ['39', '40', '41', '42', '43'],
+    colors: [{ name: 'Blanco', hex: '#FFFFFF' }],
   },
 ];
 
@@ -166,11 +179,7 @@ function slugify(value: string): string {
     .replace(/^-|-$/g, '');
 }
 
-function variantSku(
-  productSku: string,
-  size: ProductSize,
-  color: string,
-): string {
+function variantSku(productSku: string, size: string, color: string): string {
   return `${productSku}-${size}-${slugify(color).toUpperCase()}`;
 }
 
@@ -298,7 +307,6 @@ async function seedCatalog(tx: Prisma.TransactionClient): Promise<void> {
             size,
             colorName: color.name,
             colorHex: color.hex,
-            stockQuantity,
           },
         });
       }
@@ -382,7 +390,7 @@ async function main(): Promise<void> {
       await seedAdmin(tx, email, passwordHash);
     });
     console.log(
-      `Seed completed: ${catalog.length} apparel products, one admin, and store settings.`,
+      `Seed completed: ${catalog.length} catalog products, one admin, and store settings.`,
     );
   } finally {
     await prisma.$disconnect();

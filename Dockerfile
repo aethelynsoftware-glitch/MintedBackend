@@ -1,4 +1,4 @@
-FROM node:24-alpine AS base
+FROM node:24.14.0-alpine3.22 AS base
 WORKDIR /app
 COPY package.json package-lock.json ./
 
@@ -11,14 +11,17 @@ RUN DATABASE_URL=postgresql://build:build@localhost:5432/build?schema=public npm
 RUN npm run build
 
 FROM build AS migration
+USER node
 CMD ["npm", "run", "db:migrate:deploy"]
 
 FROM base AS runtime-dependencies
 ENV NODE_ENV=production
-RUN npm ci --omit=dev --ignore-scripts --legacy-peer-deps
+# npm may install Prisma's optional peer CLI even when its direct dev dependency is omitted.
+RUN npm ci --omit=dev --ignore-scripts \
+    && rm -rf node_modules/prisma node_modules/.bin/prisma
 RUN if [ -x node_modules/.bin/prisma ]; then echo "Prisma CLI must not be in production dependencies" >&2; exit 1; fi
 
-FROM node:24-alpine AS production
+FROM node:24.14.0-alpine3.22 AS production
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=runtime-dependencies --chown=node:node /app/node_modules ./node_modules

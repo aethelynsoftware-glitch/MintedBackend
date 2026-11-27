@@ -30,16 +30,6 @@ enum ProductBadge {
   @@map("product_badge")
 }
 
-enum ProductSize {
-  XS
-  S
-  M
-  L
-  XL
-
-  @@map("product_size")
-}
-
 enum PaymentStatus {
   PENDING
   PAID
@@ -132,15 +122,15 @@ model Product {
 }
 
 model ProductVariant {
-  id            String      @id @default(uuid()) @db.Uuid
-  productId     String      @map("product_id") @db.Uuid
-  sku           String      @unique @db.VarChar(64)
-  size          ProductSize
-  colorName     String      @map("color_name") @db.VarChar(60)
-  colorHex      String      @map("color_hex") @db.VarChar(7)
-  stockQuantity Int         @default(0) @map("stock_quantity")
-  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id            String   @id @default(uuid()) @db.Uuid
+  productId     String   @map("product_id") @db.Uuid
+  sku           String   @unique @db.VarChar(64)
+  size          String   @db.VarChar(16)
+  colorName     String   @map("color_name") @db.VarChar(60)
+  colorHex      String   @map("color_hex") @db.VarChar(7)
+  stockQuantity Int      @default(0) @map("stock_quantity")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   product    Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
   orderItems OrderItem[]
@@ -202,15 +192,15 @@ model Order {
 }
 
 model OrderItem {
-  id               String      @id @default(uuid()) @db.Uuid
-  orderId          String      @map("order_id") @db.Uuid
-  productVariantId String      @map("product_variant_id") @db.Uuid
-  productName      String      @map("product_name") @db.VarChar(160)
-  size             ProductSize
-  color            String      @db.VarChar(60)
-  unitPrice        Decimal     @map("unit_price") @db.Decimal(10, 2)
+  id               String  @id @default(uuid()) @db.Uuid
+  orderId          String  @map("order_id") @db.Uuid
+  productVariantId String  @map("product_variant_id") @db.Uuid
+  productName      String  @map("product_name") @db.VarChar(160)
+  size             String  @db.VarChar(16)
+  color            String  @db.VarChar(60)
+  unitPrice        Decimal @map("unit_price") @db.Decimal(10, 2)
   quantity         Int
-  totalPrice       Decimal     @map("total_price") @db.Decimal(10, 2)
+  totalPrice       Decimal @map("total_price") @db.Decimal(10, 2)
 
   order          Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
   productVariant ProductVariant @relation(fields: [productVariantId], references: [id], onDelete: Restrict)
