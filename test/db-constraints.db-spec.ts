@@ -1,0 +1,120 @@
+import { randomUUID } from 'node:crypto';
+import { Client } from 'pg';
+
+describe('PostgreSQL CHECK constraints', () => {
+  const connectionString = process.env.DATABASE_URL;
+  const client = new Client({ connectionString });
+  let categoryId: string;
+  let productId: string;
+  let variantId: string;
+  let orderId: string;
+
+  beforeAll(async () => {
+    if (!connectionString) {
+      throw new Error(
+        'DATABASE_URL is required for database integration tests',
+      );
+    }
+
+    await client.connect();
+  });
+
+  beforeEach(async () => {
+    await client.query('BEGIN');
+    categoryId = randomUUID();
+    productId = randomUUID();
+    variantId = randomUUID();
+    orderId = randomUUID();
+
+    await client.query(
+      'INSERT INTO categories (id, name, slug, updated_at) VALUES ($1, $2, $3, now())',
+      [
+        categoryId,
+        `constraint-test-${categoryId}`,
+        `constraint-test-${categoryId}`,
+      ],
+    );
+    await client.query(
+      `INSERT INTO products
+        (id, category_id, sku, name, slug, description, price, updated_at)
+       VALUES ($1, $2, $3, 'Constraint test', $4, 'test', 10, now())`,
+      [productId, categoryId, `product-${productId}`, `product-${productId}`],
+    );
+    await client.query(
+      `INSERT INTO product_variants
+        (id, product_id, sku, size, color_name, color_hex, stock_quantity, updated_at)
+       VALUES ($1, $2, $3, 'M', 'Black', '#000000', 5, now())`,
+      [variantId, productId, `variant-${variantId}`],
+    );
+    await client.query(
+      `INSERT INTO orders
+        (id, order_number, customer_name, customer_email, subtotal, shipping_cost,
+         discount_amount, total, payment_status, fulfillment_status,
+         shipping_address_snapshot, updated_at)
+       VALUES ($1, $2, 'Constraint Test', $3, 10, 0, 0, 10,
+         'PENDING', 'PENDING', 'test snapshot', now())`,
+      [
+        orderId,
+        `ORD-2099-${orderId.slice(0, 4)}`,
+        `test-${orderId}@example.test`,
+      ],
+    );
+  });
+
+  afterEach(async () => {
+    await client.query('ROLLBACK');
+  });
+
+  afterAll(async () => {
+    await client.end();
+  });
+
+  async function expectCheckViolation(query: string, values: unknown[]) {
+    await client.query('SAVEPOINT check_probe');
+
+    try {
+      await client.query(query, values);
+      throw new Error(
+        'Expected the database CHECK constraint to reject the row',
+      );
+    } catch (error) {
+      await client.query('ROLLBACK TO SAVEPOINT check_probe');
+
+      if (
+        !(error instanceof Error) ||
+        !('code' in error) ||
+        error.code !== '23514'
+      ) {
+        throw error;
+      }
+    }
+  }
+
+  it('rejects negative stock', async () => {
+    await expectCheckViolation(
+      `UPDATE product_variants
+       SET stock_quantity = -1
+       WHERE id = $1`,
+      [variantId],
+    );
+  });
+
+  it('rejects the invalid PENDING/FAILED order state pair', async () => {
+    await expectCheckViolation(
+      `UPDATE orders
+       SET payment_status = 'FAILED'
+       WHERE id = $1`,
+      [orderId],
+    );
+  });
+
+  it('rejects order item totals that do not match quantity times unit price', async () => {
+    await expectCheckViolation(
+      `INSERT INTO order_items
+        (id, order_id, product_variant_id, product_name, size, color,
+         unit_price, quantity, total_price)
+       VALUES ($1, $2, $3, 'Constraint test', 'M', 'Black', 10, 2, 19)`,
+      [randomUUID(), orderId, variantId],
+    );
+  });
+});

@@ -42,6 +42,44 @@ changing it. Create and apply local migrations with
 `npm run db:migrate -- --name <migration-name>`; deploy recorded migrations with
 `npm run db:migrate:deploy`.
 
+## Seed data
+
+Set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` in `.env` before seeding. Both
+are required; the seed rejects passwords shorter than 12 characters. The seed
+upserts categories by slug, products by slug, variants by SKU, and images by
+product/order, so it can be run repeatedly without creating duplicates.
+
+```bash
+npm run db:seed
+```
+
+The seed refuses `NODE_ENV=production` unless the operator explicitly passes
+`--allow-production`:
+
+```bash
+NODE_ENV=production npx tsx prisma/seed.ts --allow-production
+```
+
+Admin password hashes use Argon2id with `memoryCost: 19456` KiB (`19 MiB`),
+`timeCost: 2`, `parallelism: 1`, and `hashLength: 32` bytes. The reusable
+implementation is `src/security/password-hasher.ts`; the same function is
+intended for registration in Commit 4. Never commit admin credentials or use
+demo credentials outside local development.
+
+The seed mirrors the clothing products in the frontend mock catalog and maps
+badges and apparel sizes to the Prisma enums. The sneakers are intentionally
+omitted: their EU sizes 39–43 are not representable by the current apparel-only
+`ProductSize` enum. Variant stock is distributed across sizes and colors; cargo
+trousers and the bomber include zero-stock and low-stock variants. The seed
+also upserts the singleton store settings with a `$100.00` free-shipping
+threshold and `$9.99` standard shipping.
+
+PostgreSQL constraint integration tests require a migrated database:
+
+```bash
+DATABASE_URL='postgresql://minted:minted_dev_only@127.0.0.1:5432/minted?schema=public' npm run test:db:integration
+```
+
 The order state constraint permits only:
 
 | Fulfillment status | Payment status |
@@ -89,8 +127,9 @@ and lowercase email addresses before lookups and writes.
 
 Database CHECK constraints also enforce nonnegative stock and product prices,
 `compare_at_price >= price`, positive order/cart quantities, review ratings from
-1 to 5, nonnegative order amounts, and
-`total = subtotal + shipping_cost - discount_amount`. Keep the hand-written
+1 to 5, nonnegative order amounts,
+`total = subtotal + shipping_cost - discount_amount`, and
+`order_items.total_price = unit_price * quantity`. Keep the hand-written
 constraints in the migration when changing the Prisma schema.
 
 Products are archived by setting `status = ARCHIVED`; hard deletion of products
