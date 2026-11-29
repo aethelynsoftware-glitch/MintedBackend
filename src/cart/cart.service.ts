@@ -105,6 +105,23 @@ export class CartService {
     };
   }
 
+  async getItem(
+    context: CartRequestContext,
+    itemId: string,
+  ): Promise<CartLineResponse> {
+    const lookup = await this.resolveReadOnlyCart(context);
+    if (!lookup.cartId) {
+      throw new NotFoundException('Ítem de carrito no encontrado');
+    }
+    const item = (await this.loadCart(lookup.cartId)).items.find(
+      (line) => line.id === itemId,
+    );
+    if (!item) {
+      throw new NotFoundException('Ítem de carrito no encontrado');
+    }
+    return item;
+  }
+
   async addItem(
     context: CartRequestContext,
     dto: AddCartItemDto,
@@ -113,53 +130,46 @@ export class CartService {
     const lookup = await this.resolveWritableCart(context);
     const maxQuantity = this.environment.CART_MAX_LINE_QUANTITY;
 
+    // Sin FOR UPDATE: el carrito nunca bloquea ni reserva inventario. La
+    // sentencia es una UPSERT condicional; el WHERE del DO UPDATE se reevalúa
+    // tras el bloqueo implícito de la fila en conflicto.
     const upserted = await this.prisma.$queryRaw<Array<{ id: string }>>`
-      WITH eligible AS (
-        SELECT pv.id AS variant_id, pv.stock_quantity AS stock_quantity
-        FROM product_variants pv
-        JOIN products p ON p.id = pv.product_id
-        JOIN categories c ON c.id = p.category_id
-        WHERE pv.id = ${dto.variantId}::uuid
-          AND p.status = 'ACTIVE'::product_status
-          AND c.is_active = true
-          AND pv.stock_quantity >= ${dto.quantity}::int
-        FOR UPDATE OF pv
-      ),
-      current_line AS (
-        SELECT ci.quantity
-        FROM cart_items ci
-        WHERE ci.cart_id = ${lookup.cartId}::uuid
-          AND ci.product_variant_id = ${dto.variantId}::uuid
-      ),
-      upsert AS (
-        INSERT INTO cart_items
-          (id, cart_id, product_variant_id, quantity, created_at, updated_at)
-        SELECT
-          gen_random_uuid(),
-          ${lookup.cartId}::uuid,
-          variant_id,
-          ${Math.min(dto.quantity, maxQuantity)}::int,
-          now(),
-          now()
-        FROM eligible
-        WHERE NOT EXISTS (SELECT 1 FROM current_line)
-          OR (
-            SELECT quantity FROM current_line
-          ) + ${dto.quantity}::int <= (SELECT stock_quantity FROM eligible)
-        ON CONFLICT (cart_id, product_variant_id)
-        DO UPDATE SET
-          quantity = cart_items.quantity + EXCLUDED.quantity,
-          updated_at = now()
-        WHERE cart_items.quantity + EXCLUDED.quantity <=
-          (SELECT stock_quantity FROM product_variants
-           WHERE id = EXCLUDED.product_variant_id)
-        RETURNING id
+      INSERT INTO cart_items
+        (id, cart_id, product_variant_id, quantity, created_at, updated_at)
+      SELECT
+        gen_random_uuid(),
+        ${lookup.cartId}::uuid,
+        pv.id,
+        ${dto.quantity}::int,
+        now(),
+        now()
+      FROM product_variants pv
+      JOIN products p ON p.id = pv.product_id
+      JOIN categories c ON c.id = p.category_id
+      WHERE pv.id = ${dto.variantId}::uuid
+        AND p.status = 'ACTIVE'::product_status
+        AND c.is_active = true
+        AND pv.stock_quantity >= ${dto.quantity}::int
+        AND ${dto.quantity}::int <= ${maxQuantity}::int
+      ON CONFLICT (cart_id, product_variant_id)
+      DO UPDATE SET
+        quantity = cart_items.quantity + EXCLUDED.quantity,
+        updated_at = now()
+      WHERE cart_items.quantity + EXCLUDED.quantity <= LEAST(
+        ${maxQuantity}::int,
+        (SELECT stock_quantity FROM product_variants
+         WHERE id = EXCLUDED.product_variant_id)
       )
-      SELECT id::text FROM upsert
+      RETURNING id::text AS id
     `;
 
     if (upserted.length !== 1) {
-      await this.throwAddFailure(dto.variantId, dto.quantity, lookup.cartId);
+      await this.throwAddFailure(
+        dto.variantId,
+        dto.quantity,
+        lookup.cartId,
+        maxQuantity,
+      );
     }
 
     return this.cartResult(lookup);
@@ -269,11 +279,13 @@ export class CartService {
           AND p.status = 'ACTIVE'::product_status
           AND c.is_active = true
           AND pv.stock_quantity > 0
+        ORDER BY ci.product_variant_id
       )
       INSERT INTO cart_items
         (id, cart_id, product_variant_id, quantity, created_at, updated_at)
       SELECT gen_random_uuid(), ${userCartId}::uuid, variant_id, quantity, now(), now()
       FROM eligible
+      ORDER BY variant_id
       ON CONFLICT (cart_id, product_variant_id)
       DO UPDATE SET
         quantity = LEAST(
@@ -349,6 +361,9 @@ export class CartService {
       }
     }
 
+    // Limpieza oportunista: acotada y solo cuando se va a crear un carrito de
+    // invitado. No hay tarea en segundo plano que revisar ni desplegar.
+    await this.purgeExpiredGuestCarts();
     this.guestCartRateLimiter.consume(context.ip);
     const sessionToken = randomBytes(32).toString('base64url');
     const created = await this.prisma.cart.create({
@@ -361,15 +376,35 @@ export class CartService {
     return { cartId: created.id, sessionToken };
   }
 
-  private findGuestCart(sessionToken: string) {
-    return this.prisma.cart.findFirst({
+  private async findGuestCart(sessionToken: string) {
+    const sessionId = this.hashSession(sessionToken);
+    const cart = await this.prisma.cart.findFirst({
       where: {
-        sessionId: this.hashSession(sessionToken),
+        sessionId,
         userId: null,
         expiresAt: { gt: new Date() },
       },
       select: { id: true },
     });
+    if (!cart) {
+      // El token caducado se elimina en la misma petición que lo detecta.
+      await this.prisma.cart.deleteMany({
+        where: { sessionId, userId: null, expiresAt: { lte: new Date() } },
+      });
+    }
+    return cart;
+  }
+
+  private async purgeExpiredGuestCarts(): Promise<void> {
+    await this.prisma.$executeRaw`
+      DELETE FROM carts
+      WHERE id IN (
+        SELECT id FROM carts
+        WHERE user_id IS NULL AND expires_at <= now()
+        ORDER BY expires_at ASC
+        LIMIT 100
+      )
+    `;
   }
 
   private async renewGuestCart(cartId: string): Promise<void> {
@@ -423,6 +458,7 @@ export class CartService {
     variantId: string,
     quantity: number,
     cartId: string,
+    maxQuantity: number,
   ): Promise<never> {
     const variant = await this.prisma.productVariant.findUnique({
       where: { id: variantId },
@@ -453,6 +489,9 @@ export class CartService {
     });
     if (variant.stockQuantity < quantity + (currentLine?.quantity ?? 0)) {
       throw new BadRequestException('Stock insuficiente');
+    }
+    if (quantity + (currentLine?.quantity ?? 0) > maxQuantity) {
+      throw new BadRequestException('Cantidad máxima por línea superada');
     }
     throw new BadRequestException('No se pudo añadir la variante al carrito');
   }

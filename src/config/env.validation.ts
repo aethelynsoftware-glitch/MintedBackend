@@ -29,6 +29,21 @@ const environmentSchema = z.object({
     .min(1)
     .max(3600)
     .default(60),
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(1),
+  CLOUDFLARE_PROXY_CIDRS: z
+    .string()
+    .default('')
+    .transform((value) =>
+      value
+        .split(',')
+        .map((cidr) => cidr.trim())
+        .filter((cidr) => cidr.length > 0),
+    )
+    .refine(
+      (cidrs) =>
+        cidrs.every((cidr) => /^[0-9A-Fa-f:.]+(?:\/\d{1,3})?$/.test(cidr)),
+      'must be a comma-separated list of IPv4/IPv6 CIDRs',
+    ),
   COOKIE_DOMAIN: z
     .string()
     .transform((value) => (value === '' ? undefined : value))

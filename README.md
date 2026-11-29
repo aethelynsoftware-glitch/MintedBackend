@@ -201,36 +201,57 @@ logout, and authenticated mutations require a token bound to the refresh
 family. The global throttler covers all endpoints (100 requests per minute by
 default); login and registration override this with five per minute. The
 `minted_csrf` cookie is scoped to `/api/v1` (not only `/api/v1/auth`) so the
-double-submit token can also protect cart mutations; `minted_access` and
-`minted_refresh` remain scoped to `/api/v1/auth`.
+double-submit token can also protect cart mutations. `minted_access` and
+`minted_refresh` are also scoped to `/api/v1`: `OptionalAuth` must see the
+access cookie on `/cart`, and `CsrfGuard` must see the refresh cookie to bind
+authenticated cart mutations to the refresh family. Keeping them under
+`/api/v1/auth` made real browsers look anonymous on the cart and caused 403.
 
 ## Carrito
 
-`GET /api/v1/cart`, `POST /api/v1/cart/items`,
-`PATCH /api/v1/cart/items/:itemId` and `DELETE /api/v1/cart/items/:itemId`
-manage the cart; `DELETE /api/v1/cart` empties it. Every cart response sends
-`Cache-Control: private, no-store` and `Vary: Cookie`.
+`GET /api/v1/cart`, `GET /api/v1/cart/items/:itemId`,
+`POST /api/v1/cart/items`, `PATCH /api/v1/cart/items/:itemId` and
+`DELETE /api/v1/cart/items/:itemId` manage the cart; `DELETE /api/v1/cart`
+empties it. An item owned by another user or guest session returns 404 for
+read, update and delete. Every cart response sends
+`Cache-Control: private, no-store` and `Vary: Cookie`. A guest obtains the
+CSRF token from the public `GET /api/v1/auth/csrf`: that response sets the
+`minted_csrf` cookie and returns `csrfToken`; the guest sends the same value in
+the `X-CSRF-Token` header on every mutation. Both cookies are scoped to
+`/api/v1`, so the cart cookie also reaches `/api/v1/auth/login` and
+`/api/v1/auth/register`.
 
 Authenticated carts are persisted with `user_id`. Guest carts use a
 `cart_session_id` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` outside
-development, path `/api/v1/cart`, 30-day TTL); only its SHA-256 hash is stored
-in `carts.session_id`, never the raw token. A valid guest cart is renewed on
-each request, and an expired or unknown token clears the cookie. Successful
+development, path `/api/v1`, 30-day TTL); only its SHA-256 hash is stored in
+`carts.session_id`, never the raw token. A valid guest cart is renewed in the
+database on each request. Expired tokens are deleted opportunistically: an
+expired token is removed when presented, and up to 100 expired guest carts are
+deleted with `carts(expires_at)` before a new guest cart is created; no
+background job is required. An unknown token clears the cookie. Successful
 login or registration merges the guest cart into the user cart in one
-transaction and clears the guest cookie. Guest cart creation is rate limited
-per client IP (`GUEST_CART_CREATE_LIMIT=10` in
+transaction and clears the guest cookie, so a real browser sends the token to
+both endpoints. `carts_user_or_session_check` enforces in PostgreSQL that
+exactly one of `user_id` and `session_id` is non-null. Guest cart creation is
+rate limited per client IP (`GUEST_CART_CREATE_LIMIT=10` in
 `GUEST_CART_CREATE_WINDOW_SECONDS=60` by default, configurable without code
-changes) in addition to the global throttler; the counter is in-process, so a
-multi-replica deployment should replace it with a shared store.
+changes) in addition to the global throttler; IPv4 is keyed per address and
+IPv6 per `/64` prefix. The counter is in-process, so a multi-replica
+deployment should replace it with a shared store.
 
-Adding or updating a line validates the current physical stock; the maximum
-per line is `CART_MAX_LINE_QUANTITY` (10 by default). Adding a combined
-quantity above the available stock returns 400 instead of silently clamping
-the request. The cart never reserves stock: inventory is only decremented
-atomically during checkout in Commit 9. Every read recomputes price, stock,
-availability, shipping and totals from PostgreSQL in a single joined query
-(`cart_items` → `product_variants` → `products` → `categories` plus the
-`store_settings` row), so there is no N+1 and no cached price in the cart.
+Adding or updating a line uses a non-locking read for the initial error and a
+conditional `INSERT ... ON CONFLICT ... DO UPDATE ... WHERE` for the write: the
+cart never issues `FOR UPDATE` against `product_variants` and therefore never
+reserves stock. Concurrent adds of the same variant produce one line, and the
+combined quantity is capped by `LEAST(CART_MAX_LINE_QUANTITY, stock_quantity)`;
+a rejected add returns 400 rather than silently clamping the request. The
+maximum per line is `CART_MAX_LINE_QUANTITY` (10 by default). Inventory is only
+decremented atomically during checkout in Commit 9. Every read recomputes
+price, stock, availability, shipping and totals from PostgreSQL in a single
+joined query (`cart_items` → `product_variants` → `products` → `categories`
+plus the `store_settings` row), so there is no N+1 and no cached price in the
+cart. Merging several variants iterates them in `product_variant_id` order to
+avoid deadlocks.
 
 `subtotal` only includes available lines; `itemCount` is the sum of their
 quantities. Free shipping applies when the available subtotal is at least
@@ -241,9 +262,10 @@ coupon rule, so `discount` is always returned as `"0.00"` and
 contract for a future commit; no coupon logic is invented here. Money values
 use two-decimal strings computed with `Prisma.Decimal` on the server.
 
-Migration `20261129060000_cart_expires_at_index` adds
-`carts(expires_at)` so expired guest carts can be reclaimed by index without
-deleting any existing functional or partial index.
+Migrations `20261129060000_cart_expires_at_index` and
+`20261129070000_cart_owner_check` add `carts(expires_at)` for opportunistic
+purge and the mutually exclusive owner CHECK, without deleting any existing
+functional or partial index.
 
 ## Despliegue y cookies
 
@@ -263,6 +285,26 @@ respuesta de detalle autenticada —marcada por la API como
 `private, no-store`— sea reutilizada para anónimos por una capa intermedia. La
 regla debe aplicar también a respuestas 404. No sustituye las cabeceras de la
 API: ambas defensas son necesarias.
+
+### Cadena de proxies y IP del limitador
+
+`TRUST_PROXY_HOPS` (por defecto `1`) fija cuántos saltos de
+`X-Forwarded-For` se consideran de confianza; Express lo usa para `req.ip`
+y el carrito aplica el mismo recorte al calcular la clave del limitador. La
+cadena documentada es **Cloudflare → Traefik → API**, por lo que en producción
+se configura `TRUST_PROXY_HOPS=2`: Cloudflare añade la IP real del cliente y
+Traefik añade la IP del edge de Cloudflare; el limitador toma la entrada
+correspondiente de la derecha y agrupa IPv6 por `/64`.
+
+`CLOUDFLARE_PROXY_CIDRS` es una lista separada por comas de rangos de
+Cloudflare (por ejemplo `173.245.48.0/20,2606:4700::/32`; completa con la lista
+oficial). `CF-Connecting-IP` solo se acepta cuando el par TCP inmediato está en
+esa lista: con Cloudflare terminando directamente en la API es autoritativo e
+impide que un cliente falsifique `X-Forwarded-For`. Con Traefik delante, el par
+es Traefik, no Cloudflare: se ignora `CF-Connecting-IP` y se usa la cadena
+`X-Forwarded-For` con los dos saltos configurados. Sin proxies propios,
+`TRUST_PROXY_HOPS=0` usa directamente la IP del socket. Nunca dejes
+`TRUST_PROXY_HOPS` mayor que el número real de proxies: permitiría spoofing.
 
 Configura `CORS_ORIGIN` como el origen frontend exacto de cada instancia
 (incluyendo esquema y puerto cuando corresponda), nunca `*`. `COOKIE_DOMAIN` es

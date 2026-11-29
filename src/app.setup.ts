@@ -18,7 +18,7 @@ export function configureApplication(
   app.use(helmet());
   app.use(cookieParser());
   const expressApp = app.getHttpAdapter().getInstance() as Express;
-  expressApp.set('trust proxy', 1);
+  expressApp.set('trust proxy', environment.TRUST_PROXY_HOPS);
   app.enableCors({
     origin: environment.CORS_ORIGIN,
     credentials: true,

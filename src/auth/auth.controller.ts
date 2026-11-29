@@ -20,7 +20,9 @@ import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { Body } from '@nestjs/common';
 
-const AUTH_COOKIE_PATH = '/api/v1/auth';
+// El carrito y el login comparten el ámbito /api/v1: así el navegador envía
+// access, refresh, CSRF y cart_session_id a todas las rutas que los necesitan.
+const AUTH_COOKIE_PATH = '/api/v1';
 const CSRF_COOKIE_PATH = '/api/v1';
 
 type RequestWithCookies = Omit<Request, 'cookies'> & {

@@ -142,7 +142,7 @@ describe('AppController (e2e)', () => {
       expect(cookie).toContain('HttpOnly');
       expect(cookie).toContain('Secure');
       expect(cookie).toContain('SameSite=Lax');
-      expect(cookie).toContain('Path=/api/v1/auth');
+      expect(cookie).toContain('Path=/api/v1');
     }
     expect(JSON.stringify(response.body)).not.toContain('passwordHash');
     expect(JSON.stringify(response.body)).not.toContain('test-access-token');

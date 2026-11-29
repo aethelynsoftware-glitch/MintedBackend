@@ -2,7 +2,7 @@ import type { CookieOptions } from 'express';
 import { validateEnvironment } from '../config/env.validation';
 
 export const CART_COOKIE_NAME = 'cart_session_id';
-export const CART_COOKIE_PATH = '/api/v1/cart';
+export const CART_COOKIE_PATH = '/api/v1';
 
 function sharedCookieOptions(): CookieOptions {
   const environment = validateEnvironment(process.env);

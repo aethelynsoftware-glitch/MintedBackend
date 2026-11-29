@@ -14,6 +14,7 @@ import {
 import type { Response } from 'express';
 import type { AuthenticatedRequest } from '../auth/auth.guard';
 import { OptionalAuth } from '../auth/auth.decorators';
+import { resolveClientIp } from '../config/client-ip';
 import {
   CART_COOKIE_NAME,
   cartCookieOptions,
@@ -22,7 +23,12 @@ import {
 import { AddCartItemDto } from './dto/add-cart-item.dto';
 import { CartItemIdDto } from './dto/cart-item-id.dto';
 import { UpdateCartItemQuantityDto } from './dto/update-cart-item-quantity.dto';
-import { CartRequestContext, CartResult, CartService } from './cart.service';
+import {
+  CartLineResponse,
+  CartRequestContext,
+  CartResult,
+  CartService,
+} from './cart.service';
 
 @Controller('cart')
 export class CartController {
@@ -39,6 +45,17 @@ export class CartController {
       this.cartService.getCart(this.toContext(request)),
       response,
     );
+  }
+
+  @Get('items/:itemId')
+  @OptionalAuth()
+  getItem(
+    @Param() params: CartItemIdDto,
+    @Req() request: AuthenticatedRequest,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<CartLineResponse> {
+    this.setCartHeaders(response);
+    return this.cartService.getItem(this.toContext(request), params.itemId);
   }
 
   @Post('items')
@@ -114,7 +131,7 @@ export class CartController {
     return {
       userId: request.user?.id,
       sessionToken: typeof cookie === 'string' ? cookie : undefined,
-      ip: request.ip ?? 'unknown',
+      ip: resolveClientIp(request),
     };
   }
 
