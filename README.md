@@ -108,9 +108,27 @@ admin mutation routes yet.
 
 The following backend concerns are intentionally deferred: generic registration
 responses after email delivery is implemented; revoking all sessions after a
-password change; persisted size `sort_order` and size normalization; a
-`REFUND_PENDING` order/payment state for asynchronous gateway refunds; and
+password change; persisted size `sort_order`; a `REFUND_PENDING` order/payment
+state for asynchronous gateway refunds; and
 deterministic ordering when locking variant rows during checkout.
+
+## Catálogo público
+
+`GET /api/v1/products` is public and supports `category` (slug), `minPrice`,
+`maxPrice`, comma-separated `sizes` and `colors`, `style`, `sort`, `page`, and
+`limit`. Sorting is limited to `price-asc`, `price-desc`, and `newest`; page
+defaults to 1 and limit to 12 (maximum 48). Results include active products
+only, with stock summed across all variants and the primary/hover image URLs.
+Product filters use PostgreSQL relation existence checks; page stock totals are
+loaded in one grouped query, not one query per product.
+
+Sizes are trimmed, uppercased, and checked against category-specific allowed
+lists in the service (for example, camisetas XS–XL and footwear 39–43). Money fields are serialized as
+decimal strings with two fractional digits, for example `"45.00"`; the
+frontend must keep prices as strings for monetary calculations rather than
+relying on JavaScript floating-point values. HU-003 does not require text
+search, so text search remains deferred rather than using an unindexed
+substring query.
 
 ## Despliegue y cookies
 

@@ -118,6 +118,7 @@ model Product {
 
   @@index([categoryId, status])
   @@index([status, createdAt])
+  @@index([status, price, id])
   @@index([price])
   @@map("products")
 }
@@ -142,6 +143,7 @@ model ProductVariant {
   @@index([stockQuantity])
   @@index([size])
   @@index([colorName])
+  @@index([productId, colorName])
   @@map("product_variants")
 }
 
