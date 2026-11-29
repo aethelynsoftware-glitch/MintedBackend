@@ -6,6 +6,7 @@ import { CsrfService } from './csrf.service';
 
 type RequestWithCookies = Omit<Request, 'cookies'> & {
   cookies?: Record<string, unknown>;
+  user?: { id: string };
 };
 
 @Injectable()
@@ -22,7 +23,8 @@ export class CsrfGuard implements CanActivate {
     let expectedFamilyId: string | null = null;
     const requiresSessionBinding =
       request.path.endsWith('/auth/refresh') ||
-      request.path.endsWith('/auth/logout');
+      request.path.endsWith('/auth/logout') ||
+      request.user !== undefined;
 
     if (requiresSessionBinding) {
       const refreshToken = request.cookies?.['minted_refresh'];

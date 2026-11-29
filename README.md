@@ -100,8 +100,11 @@ Every route is protected by the global `JwtAuthGuard` unless explicitly marked
 current role from PostgreSQL, not the role claim in the access token; role
 changes therefore take effect on the next request. The authenticated principal
 uses the database user ID (`request.user.id`) when resolving user-owned data.
-Access tokens expire after 15 minutes; this limits exposure of other token
-claims, while authorization decisions always use the current database role.
+Access tokens expire after 15 minutes. A signed access token has no independent
+revocation record and remains cryptographically valid until expiry; protected
+requests also check that the user exists and use the current database role.
+Every state-changing admin route must apply `CsrfGuard`; there are no production
+admin mutation routes yet.
 
 The following backend concerns are intentionally deferred: generic registration
 responses after email delivery is implemented; revoking all sessions after a
