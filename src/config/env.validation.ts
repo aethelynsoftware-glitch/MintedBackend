@@ -20,6 +20,15 @@ const environmentSchema = z.object({
     .min(0)
     .max(60)
     .default(10),
+  CART_MAX_LINE_QUANTITY: z.coerce.number().int().min(1).max(100).default(10),
+  CART_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
+  GUEST_CART_CREATE_LIMIT: z.coerce.number().int().min(1).max(1000).default(10),
+  GUEST_CART_CREATE_WINDOW_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(3600)
+    .default(60),
   COOKIE_DOMAIN: z
     .string()
     .transform((value) => (value === '' ? undefined : value))

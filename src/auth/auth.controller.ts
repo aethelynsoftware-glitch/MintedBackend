@@ -9,6 +9,8 @@ import {
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
+import { CartService } from '../cart/cart.service';
+import { CART_COOKIE_NAME, clearCartCookieOptions } from '../cart/cart-cookie';
 import { validateEnvironment } from '../config/env.validation';
 import type { AuthenticatedRequest } from './auth.guard';
 import { Public } from './auth.decorators';
@@ -19,6 +21,7 @@ import { RegisterDto } from './dto/register.dto';
 import { Body } from '@nestjs/common';
 
 const AUTH_COOKIE_PATH = '/api/v1/auth';
+const CSRF_COOKIE_PATH = '/api/v1';
 
 type RequestWithCookies = Omit<Request, 'cookies'> & {
   cookies?: Record<string, unknown>;
@@ -31,6 +34,7 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly csrfService: CsrfService,
+    private readonly cartService: CartService,
   ) {}
 
   @Get('csrf')
@@ -47,10 +51,12 @@ export class AuthController {
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   async register(
     @Body() dto: RegisterDto,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
     const session = await this.authService.register(dto);
     const csrfToken = this.setSessionCookies(response, session);
+    await this.mergeGuestCart(request, session.user.id, response);
     return { user: session.user, csrfToken };
   }
 
@@ -60,10 +66,12 @@ export class AuthController {
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   async login(
     @Body() dto: LoginDto,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
     const session = await this.authService.login(dto);
     const csrfToken = this.setSessionCookies(response, session);
+    await this.mergeGuestCart(request, session.user.id, response);
     return { user: session.user, csrfToken };
   }
 
@@ -95,6 +103,24 @@ export class AuthController {
   @Get('me')
   getCurrentUser(@Req() request: AuthenticatedRequest) {
     return this.authService.getCurrentUser(request.user!.id);
+  }
+
+  private async mergeGuestCart(
+    request: Request,
+    userId: string,
+    response: Response,
+  ): Promise<void> {
+    const sessionToken = this.getCookie(request, CART_COOKIE_NAME);
+    if (!sessionToken) {
+      return;
+    }
+    const merged = await this.cartService.mergeGuestCartIntoUser(
+      userId,
+      sessionToken,
+    );
+    if (merged) {
+      response.clearCookie(CART_COOKIE_NAME, clearCartCookieOptions());
+    }
   }
 
   private setSessionCookies(response: Response, session: AuthSession): string {
@@ -132,7 +158,11 @@ export class AuthController {
     };
     response.clearCookie('minted_access', { ...settings, httpOnly: true });
     response.clearCookie('minted_refresh', { ...settings, httpOnly: true });
-    response.clearCookie('minted_csrf', { ...settings, httpOnly: false });
+    response.clearCookie('minted_csrf', {
+      ...settings,
+      path: CSRF_COOKIE_PATH,
+      httpOnly: false,
+    });
   }
 
   private csrfCookieOptions() {
@@ -140,7 +170,7 @@ export class AuthController {
       httpOnly: false,
       secure: this.environment.NODE_ENV !== 'development',
       sameSite: 'lax' as const,
-      path: AUTH_COOKIE_PATH,
+      path: CSRF_COOKIE_PATH,
       maxAge: 15 * 60 * 1000,
       ...(this.environment.COOKIE_DOMAIN
         ? { domain: this.environment.COOKIE_DOMAIN }

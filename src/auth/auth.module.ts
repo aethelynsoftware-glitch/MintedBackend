@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
 import { validateEnvironment } from '../config/env.validation';
+import { CartModule } from '../cart/cart.module';
 import { PrismaModule } from '../database/prisma.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
@@ -13,6 +14,7 @@ import { RolesGuard } from './roles.guard';
 @Module({
   imports: [
     PrismaModule,
+    CartModule,
     JwtModule.registerAsync({
       useFactory: () => {
         const environment = validateEnvironment(process.env);

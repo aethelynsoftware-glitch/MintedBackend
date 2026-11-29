@@ -199,7 +199,51 @@ The global CSRF guard requires a valid token on every unsafe HTTP method.
 Login and registration are explicit pre-authentication CSRF cases; refresh,
 logout, and authenticated mutations require a token bound to the refresh
 family. The global throttler covers all endpoints (100 requests per minute by
-default); login and registration override this with five per minute.
+default); login and registration override this with five per minute. The
+`minted_csrf` cookie is scoped to `/api/v1` (not only `/api/v1/auth`) so the
+double-submit token can also protect cart mutations; `minted_access` and
+`minted_refresh` remain scoped to `/api/v1/auth`.
+
+## Carrito
+
+`GET /api/v1/cart`, `POST /api/v1/cart/items`,
+`PATCH /api/v1/cart/items/:itemId` and `DELETE /api/v1/cart/items/:itemId`
+manage the cart; `DELETE /api/v1/cart` empties it. Every cart response sends
+`Cache-Control: private, no-store` and `Vary: Cookie`.
+
+Authenticated carts are persisted with `user_id`. Guest carts use a
+`cart_session_id` cookie (`HttpOnly`, `SameSite=Lax`, `Secure` outside
+development, path `/api/v1/cart`, 30-day TTL); only its SHA-256 hash is stored
+in `carts.session_id`, never the raw token. A valid guest cart is renewed on
+each request, and an expired or unknown token clears the cookie. Successful
+login or registration merges the guest cart into the user cart in one
+transaction and clears the guest cookie. Guest cart creation is rate limited
+per client IP (`GUEST_CART_CREATE_LIMIT=10` in
+`GUEST_CART_CREATE_WINDOW_SECONDS=60` by default, configurable without code
+changes) in addition to the global throttler; the counter is in-process, so a
+multi-replica deployment should replace it with a shared store.
+
+Adding or updating a line validates the current physical stock; the maximum
+per line is `CART_MAX_LINE_QUANTITY` (10 by default). Adding a combined
+quantity above the available stock returns 400 instead of silently clamping
+the request. The cart never reserves stock: inventory is only decremented
+atomically during checkout in Commit 9. Every read recomputes price, stock,
+availability, shipping and totals from PostgreSQL in a single joined query
+(`cart_items` → `product_variants` → `products` → `categories` plus the
+`store_settings` row), so there is no N+1 and no cached price in the cart.
+
+`subtotal` only includes available lines; `itemCount` is the sum of their
+quantities. Free shipping applies when the available subtotal is at least
+`free_shipping_threshold` (100.00 by default), otherwise the configured
+`standard_shipping_rate` is charged. No HU defines a discount source or a
+coupon rule, so `discount` is always returned as `"0.00"` and
+`total = subtotal + shippingCost - discount`. The field is kept in the
+contract for a future commit; no coupon logic is invented here. Money values
+use two-decimal strings computed with `Prisma.Decimal` on the server.
+
+Migration `20261129060000_cart_expires_at_index` adds
+`carts(expires_at)` so expired guest carts can be reclaimed by index without
+deleting any existing functional or partial index.
 
 ## Despliegue y cookies
 
@@ -212,9 +256,9 @@ registrable (por ejemplo `shop.marca.example` y `api.marca.example`) con
 `SameSite=Lax`.
 
 Si Cloudflare está delante del frontend o del proxy `/api`, añade una regla de
-**Bypass cache** para cualquier petición que envíe una cookie `minted_*` (por
-ejemplo `Cookie` contenga `minted_access=`, `minted_refresh=` o
-`minted_csrf=`; más adelante también `cart_session_id=`). Esto evita que una
+**Bypass cache** para cualquier petición que envíe una cookie `minted_*` o
+`cart_session_id=` (por ejemplo `Cookie` contenga `minted_access=`,
+`minted_refresh=`, `minted_csrf=` o `cart_session_id=`). Esto evita que una
 respuesta de detalle autenticada —marcada por la API como
 `private, no-store`— sea reutilizada para anónimos por una capa intermedia. La
 regla debe aplicar también a respuestas 404. No sustituye las cabeceras de la

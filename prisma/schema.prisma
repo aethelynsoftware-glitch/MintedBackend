@@ -246,6 +246,7 @@ model Cart {
   user  User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
   items CartItem[]
 
+  @@index([expiresAt])
   @@map("carts")
 }
 
