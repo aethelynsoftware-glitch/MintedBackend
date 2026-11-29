@@ -77,9 +77,8 @@ secret with `openssl rand -base64 32`.
 The authentication routes are `/api/v1/auth/register`, `/login`, `/refresh`,
 `/logout`, and `/me`. Fetch `/api/v1/auth/csrf` before state-changing requests;
 send the returned token in `X-CSRF-Token` and retain the `minted_csrf` cookie.
-Production uses credentialed CORS for the configured origin, `SameSite=None`
-and `Secure` cookies for cross-site frontend/API deployments. Development uses
-`SameSite=Lax` and non-Secure cookies. Access cookies expire in 15 minutes;
+Production uses credentialed CORS for the configured origin and `SameSite=Lax`
+with `Secure` cookies. Access cookies expire in 15 minutes;
 refresh cookies expire in 7 days and are rotated. Refresh tokens are stored
 only as SHA-256 hashes in `refresh_tokens`, with expiry, revocation, and
 replacement linkage. Access-token claims include `userId`, `email`, and `role`.
@@ -90,10 +89,37 @@ with the same token, one rotation succeeds and the detected replay revokes that
 family; there is no grace window because raw refresh tokens are not stored and
 the server cannot safely reproduce the same response token.
 
-The following backend concerns are intentionally deferred: persisted size
-`sort_order` and size normalization, a `REFUND_PENDING` order/payment state for
-asynchronous gateway refunds, and deterministic ordering when locking variant
-rows during checkout.
+Refresh token rotation has a configurable 10-second grace window
+(`REFRESH_TOKEN_GRACE_SECONDS`, range 0–60). A replay of a just-rotated token
+returns HTTP 401 with code `refresh_in_progress` and does not revoke the family.
+Outside that window, reuse revokes all active tokens in that family. The
+`refresh_tokens.expires_at` index supports periodic purging of expired token
+rows; schedule cleanup with the deployment's database maintenance job.
+
+The following backend concerns are intentionally deferred: generic registration
+responses after email delivery is implemented; revoking all sessions after a
+password change; persisted size `sort_order` and size normalization; a
+`REFUND_PENDING` order/payment state for asynchronous gateway refunds; and
+deterministic ordering when locking variant rows during checkout.
+
+## Despliegue y cookies
+
+No uses `SameSite=None` como solución general para frontend y API en dominios
+registrables distintos: esas cookies son cookies de terceros y Safari y Chrome
+pueden bloquearlas según sus políticas y configuración. La opción recomendada
+es exponer frontend y API bajo el mismo origen, por ejemplo servir la API con
+un proxy inverso en `/api`. Como alternativa, usa subdominios del mismo dominio
+registrable (por ejemplo `shop.marca.example` y `api.marca.example`) con
+`SameSite=Lax`.
+
+Configura `CORS_ORIGIN` como el origen frontend exacto de cada instancia
+(incluyendo esquema y puerto cuando corresponda), nunca `*`. `COOKIE_DOMAIN` es
+opcional: omítelo para una cookie host-only o configura, por instancia, un
+dominio compartido como `.marca.example` si frontend y API usan subdominios de
+esa misma marca. No configures un dominio padre compartido entre clientes. La
+configuración de cada tenant debe conservar su propio `CORS_ORIGIN`, `COOKIE_DOMAIN`
+y secretos en su env file; un origen cruzado con dominio registrable distinto
+debe usar proxy `/api` en el mismo origen.
 
 The seed mirrors the apparel and sneaker products in the frontend mock catalog.
 Badges map to the Prisma enum, and sizes are stored as strings. Variant stock is

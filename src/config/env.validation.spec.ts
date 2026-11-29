@@ -7,12 +7,15 @@ describe('validateEnvironment', () => {
         DATABASE_URL: 'postgresql://minted:secret@localhost:5432/minted',
         JWT_SECRET: 'test-secret-that-is-at-least-thirty-two-characters',
         CORS_ORIGIN: 'http://localhost:5173',
+        COOKIE_DOMAIN: '.brand.example',
       }),
     ).toMatchObject({
       DATABASE_URL: 'postgresql://minted:secret@localhost:5432/minted',
       NODE_ENV: 'development',
       PORT: 3000,
       CORS_ORIGIN: 'http://localhost:5173',
+      COOKIE_DOMAIN: '.brand.example',
+      REFRESH_TOKEN_GRACE_SECONDS: 10,
     });
   });
 
@@ -23,6 +26,18 @@ describe('validateEnvironment', () => {
         PORT: '70000',
         JWT_SECRET: 'short',
         CORS_ORIGIN: '*',
+      }),
+    ).toThrow('Invalid environment configuration');
+  });
+
+  it('rejects invalid refresh grace and cookie domain values', () => {
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://minted:secret@localhost:5432/minted',
+        JWT_SECRET: 'test-secret-that-is-at-least-thirty-two-characters',
+        CORS_ORIGIN: 'http://localhost:5173',
+        REFRESH_TOKEN_GRACE_SECONDS: '61',
+        COOKIE_DOMAIN: 'https://other.example/path',
       }),
     ).toThrow('Invalid environment configuration');
   });

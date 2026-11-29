@@ -36,16 +36,25 @@ export interface PublicUser {
 export interface AuthSession {
   accessToken: string;
   refreshToken: string;
+  familyId: string;
   user: PublicUser;
 }
 
 type RefreshResult =
   | { kind: 'invalid' }
-  | { kind: 'reuse' }
-  | { kind: 'success'; user: PublicUser; refreshToken: string };
+  | { kind: 'in_progress' }
+  | {
+      kind: 'success';
+      user: PublicUser;
+      refreshToken: string;
+      familyId: string;
+    };
 
 @Injectable()
 export class AuthService {
+  private readonly refreshGraceMs =
+    Number(process.env.REFRESH_TOKEN_GRACE_SECONDS ?? 10) * 1000;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
@@ -121,6 +130,13 @@ export class AuthService {
         }
 
         if (current.revokedAt) {
+          if (
+            current.replacedById &&
+            this.wasRecentlyRotated(current.revokedAt, now)
+          ) {
+            return { kind: 'in_progress' };
+          }
+
           await transaction.refreshToken.updateMany({
             where: {
               familyId: current.familyId,
@@ -128,7 +144,7 @@ export class AuthService {
             },
             data: { revokedAt: now },
           });
-          return { kind: 'reuse' };
+          return { kind: 'invalid' };
         }
 
         const revoked = await transaction.refreshToken.updateMany({
@@ -139,6 +155,18 @@ export class AuthService {
           data: { revokedAt: now },
         });
         if (revoked.count !== 1) {
+          const raced = await transaction.refreshToken.findUnique({
+            where: { id: current.id },
+            select: { revokedAt: true, replacedById: true, familyId: true },
+          });
+          if (
+            raced?.revokedAt &&
+            raced.replacedById &&
+            this.wasRecentlyRotated(raced.revokedAt, now)
+          ) {
+            return { kind: 'in_progress' };
+          }
+
           await transaction.refreshToken.updateMany({
             where: {
               familyId: current.familyId,
@@ -146,7 +174,7 @@ export class AuthService {
             },
             data: { revokedAt: now },
           });
-          return { kind: 'reuse' };
+          return { kind: 'invalid' };
         }
 
         const next = await this.createRefreshToken(
@@ -164,9 +192,18 @@ export class AuthService {
           kind: 'success',
           user: this.toPublicUser(current.user),
           refreshToken: next.raw,
+          familyId: current.familyId,
         };
       },
     );
+
+    if (result.kind === 'in_progress') {
+      throw new UnauthorizedException({
+        statusCode: 401,
+        code: 'refresh_in_progress',
+        message: 'A refresh request is already in progress',
+      });
+    }
 
     if (result.kind !== 'success') {
       throw new UnauthorizedException('Refresh token inválido');
@@ -175,6 +212,7 @@ export class AuthService {
     return {
       ...(await this.signAccessToken(result.user)),
       refreshToken: result.refreshToken,
+      familyId: result.familyId,
       user: result.user,
     };
   }
@@ -223,13 +261,15 @@ export class AuthService {
 
   private async createSession(user: PublicUser): Promise<AuthSession> {
     const now = new Date();
+    const familyId = randomUUID();
     const refresh = await this.prisma.$transaction((transaction) =>
-      this.createRefreshToken(transaction, user.id, randomUUID(), now),
+      this.createRefreshToken(transaction, user.id, familyId, now),
     );
 
     return {
       ...(await this.signAccessToken(user)),
       refreshToken: refresh.raw,
+      familyId,
       user,
     };
   }
@@ -267,6 +307,11 @@ export class AuthService {
 
   private hashToken(token: string): string {
     return createHash('sha256').update(token).digest('hex');
+  }
+
+  private wasRecentlyRotated(revokedAt: Date, now: Date): boolean {
+    const ageMs = now.getTime() - revokedAt.getTime();
+    return ageMs >= 0 && ageMs < this.refreshGraceMs;
   }
 
   private toPublicUser(user: {

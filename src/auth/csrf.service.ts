@@ -2,6 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { validateEnvironment } from '../config/env.validation';
 
+interface CsrfPayload {
+  nonce: string;
+  familyId: string | null;
+}
+
 @Injectable()
 export class CsrfService {
   private readonly secret = createHmac(
@@ -11,24 +16,47 @@ export class CsrfService {
     .update('minted-csrf-v1')
     .digest();
 
-  createToken(): string {
-    const nonce = randomBytes(32).toString('base64url');
-    const signature = this.sign(nonce);
-    return `${nonce}.${signature}`;
+  createToken(familyId: string | null = null): string {
+    const payload: CsrfPayload = {
+      nonce: randomBytes(32).toString('base64url'),
+      familyId,
+    };
+    const encodedPayload = Buffer.from(JSON.stringify(payload)).toString(
+      'base64url',
+    );
+    return `${encodedPayload}.${this.sign(encodedPayload)}`;
   }
 
   isValid(
     cookieToken: string | undefined,
     headerToken: string | undefined,
+    expectedFamilyId: string | null = null,
   ): boolean {
     if (!cookieToken || !headerToken || !this.equal(cookieToken, headerToken)) {
       return false;
     }
 
-    const [nonce, signature, extra] = cookieToken.split('.');
-    return Boolean(
-      nonce && signature && !extra && this.equal(signature, this.sign(nonce)),
-    );
+    const [encodedPayload, signature, extra] = cookieToken.split('.');
+    if (
+      !encodedPayload ||
+      !signature ||
+      extra ||
+      !this.equal(signature, this.sign(encodedPayload))
+    ) {
+      return false;
+    }
+
+    try {
+      const payload = JSON.parse(
+        Buffer.from(encodedPayload, 'base64url').toString('utf8'),
+      ) as Partial<CsrfPayload>;
+      return (
+        typeof payload.nonce === 'string' &&
+        payload.familyId === expectedFamilyId
+      );
+    } catch {
+      return false;
+    }
   }
 
   private sign(nonce: string): string {

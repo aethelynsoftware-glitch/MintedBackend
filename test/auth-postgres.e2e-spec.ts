@@ -28,6 +28,7 @@ interface DbRefreshTokenRow {
 interface ApiResponse<T = unknown> {
   user?: T;
   csrfToken?: string;
+  code?: string;
   message?: string;
   email?: string;
   role?: string;
@@ -36,9 +37,7 @@ interface ApiResponse<T = unknown> {
 describe('Auth Module (real PostgreSQL e2e)', () => {
   let app: INestApplication<App>;
   let pgClient: Client;
-  const testDbUrl =
-    process.env.TEST_DATABASE_URL ??
-    'postgresql://minted:minted_dev_only@127.0.0.1:55432/minted_test?schema=public';
+  const testDbUrl = process.env.TEST_DATABASE_URL;
 
   const testUser = {
     email: 'real-db-customer@minted.local',
@@ -48,6 +47,11 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
   };
 
   beforeAll(async () => {
+    if (!testDbUrl || new URL(testDbUrl).pathname.slice(1) !== 'minted_test') {
+      throw new Error(
+        'Auth e2e tests require TEST_DATABASE_URL pointing to minted_test',
+      );
+    }
     process.env.NODE_ENV = 'test';
     process.env.DATABASE_URL = testDbUrl;
     process.env.JWT_SECRET =
@@ -91,8 +95,12 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
   let accessCookie: string;
   let refreshCookie: string;
   let registrationRefreshCookie: string;
+  let registrationSessionCsrfCookie: string;
+  let registrationSessionCsrfToken: string;
   let registrationFamilyId: string;
   let loginFamilyId: string;
+  let loginSessionCsrfCookie: string;
+  let loginSessionCsrfToken: string;
 
   it('obtains a valid signed CSRF token and cookie', async () => {
     const res = await request(app.getHttpServer())
@@ -161,6 +169,11 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     expect(dbTokensRes.rows[0].revoked_at).toBeNull();
     registrationRefreshCookie = refreshCookie;
     registrationFamilyId = dbTokensRes.rows[0].family_id;
+    const responseBody = res.body as ApiResponse;
+    registrationSessionCsrfToken = responseBody.csrfToken!;
+    registrationSessionCsrfCookie = cookies
+      .find((cookie) => cookie.startsWith('minted_csrf='))!
+      .split(';')[0];
   });
 
   it('rejects duplicate registration with 409 Conflict', async () => {
@@ -186,8 +199,12 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     const body = res.body as ApiResponse<{ email: string }>;
     expect(body.user?.email).toBe(testUser.email);
     expect(body.user).not.toHaveProperty('passwordHash');
+    loginSessionCsrfToken = (res.body as ApiResponse).csrfToken!;
 
     const cookies = res.headers['set-cookie'] as string[];
+    loginSessionCsrfCookie = cookies
+      .find((c) => c.startsWith('minted_csrf='))!
+      .split(';')[0];
     accessCookie = cookies
       .find((c) => c.startsWith('minted_access='))!
       .split(';')[0];
@@ -228,18 +245,27 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     expect(body).not.toHaveProperty('passwordHash');
   });
 
-  it('allows only one concurrent refresh and invalidates the raced family', async () => {
+  it('allows only one concurrent refresh and leaves the family active during grace', async () => {
     const loginResponse = await request(app.getHttpServer())
       .post('/api/v1/auth/login')
       .set('Cookie', csrfCookie)
       .set('X-CSRF-Token', csrfToken)
       .send({ email: testUser.email, password: testUser.password })
       .expect(200);
-    const concurrentRefreshCookie = (
-      loginResponse.headers['set-cookie'] as string[]
-    )
+    const concurrentCookies = loginResponse.headers['set-cookie'] as string[];
+    const concurrentRefreshCookie = concurrentCookies
       .find((cookie) => cookie.startsWith('minted_refresh='))!
       .split(';')[0];
+    const concurrentCsrfCookie = concurrentCookies
+      .find((cookie) => cookie.startsWith('minted_csrf='))!
+      .split(';')[0];
+    const concurrentCsrfToken = (loginResponse.body as ApiResponse).csrfToken!;
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/refresh')
+      .set('Cookie', `${csrfCookie}; ${concurrentRefreshCookie}`)
+      .set('X-CSRF-Token', csrfToken)
+      .expect(403);
     const rawToken = concurrentRefreshCookie.slice('minted_refresh='.length);
     const tokenHash = createHash('sha256').update(rawToken).digest('hex');
     const tokenResult = await pgClient.query<DbRefreshTokenRow>(
@@ -253,30 +279,36 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
       [0, 1].map(() =>
         request(app.getHttpServer())
           .post('/api/v1/auth/refresh')
-          .set('Cookie', `${csrfCookie}; ${concurrentRefreshCookie}`)
-          .set('X-CSRF-Token', csrfToken)
+          .set('Cookie', `${concurrentCsrfCookie}; ${concurrentRefreshCookie}`)
+          .set('X-CSRF-Token', concurrentCsrfToken)
           .ok(() => true),
       ),
     );
     expect(responses.map((response) => response.status).sort()).toEqual([
       200, 401,
     ]);
+    const inProgressResponse = responses.find(
+      (response) => response.status === 401,
+    );
+    expect((inProgressResponse?.body as ApiResponse).code).toBe(
+      'refresh_in_progress',
+    );
 
     const familyTokens = await pgClient.query<DbRefreshTokenRow>(
       'SELECT id, token_hash, family_id, expires_at, revoked_at, replaced_by_id FROM refresh_tokens WHERE family_id = $1 ORDER BY created_at, id',
       [concurrentFamilyId],
     );
     expect(familyTokens.rowCount).toBeGreaterThanOrEqual(2);
-    expect(familyTokens.rows.every((token) => token.revoked_at !== null)).toBe(
-      true,
-    );
+    expect(
+      familyTokens.rows.filter((token) => token.revoked_at === null),
+    ).toHaveLength(1);
   });
 
   it('rotates refresh token and rejects reuse after revoking only its family', async () => {
     const res = await request(app.getHttpServer())
       .post('/api/v1/auth/refresh')
-      .set('Cookie', `${csrfCookie}; ${refreshCookie}`)
-      .set('X-CSRF-Token', csrfToken)
+      .set('Cookie', `${loginSessionCsrfCookie}; ${refreshCookie}`)
+      .set('X-CSRF-Token', loginSessionCsrfToken)
       .expect(200);
 
     const cookies = res.headers['set-cookie'] as string[];
@@ -294,12 +326,24 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
 
     const previousRotatedCookie = refreshCookie;
     refreshCookie = nextRefreshCookie;
+    const previousRawToken = previousRotatedCookie.slice(
+      'minted_refresh='.length,
+    );
+    await pgClient.query(
+      `UPDATE refresh_tokens SET revoked_at = now() - interval '11 seconds'
+       WHERE token_hash = $1`,
+      [createHash('sha256').update(previousRawToken).digest('hex')],
+    );
 
-    await request(app.getHttpServer())
+    const reuseResponse = await request(app.getHttpServer())
       .post('/api/v1/auth/refresh')
-      .set('Cookie', `${csrfCookie}; ${previousRotatedCookie}`)
-      .set('X-CSRF-Token', csrfToken)
-      .expect(401);
+      .set('Cookie', `${loginSessionCsrfCookie}; ${previousRotatedCookie}`)
+      .set('X-CSRF-Token', loginSessionCsrfToken)
+      .ok(() => true);
+    expect(reuseResponse.status).toBe(401);
+    expect((reuseResponse.body as ApiResponse).code).not.toBe(
+      'refresh_in_progress',
+    );
 
     const reusedFamilyTokens = await pgClient.query<DbRefreshTokenRow>(
       'SELECT id, token_hash, family_id, expires_at, revoked_at, replaced_by_id FROM refresh_tokens WHERE family_id = $1',
@@ -319,10 +363,39 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
   });
 
   it('logs out the presented token family without affecting other families', async () => {
+    const unrelatedLogin = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .set('Cookie', csrfCookie)
+      .set('X-CSRF-Token', csrfToken)
+      .send({ email: testUser.email, password: testUser.password })
+      .expect(200);
+    const unrelatedCookies = unrelatedLogin.headers['set-cookie'] as string[];
+    const unrelatedRefreshCookie = unrelatedCookies
+      .find((cookie) => cookie.startsWith('minted_refresh='))!
+      .split(';')[0];
+    const unrelatedRawToken = unrelatedRefreshCookie.slice(
+      'minted_refresh='.length,
+    );
+    const unrelatedToken = await pgClient.query<DbRefreshTokenRow>(
+      'SELECT id, token_hash, family_id, expires_at, revoked_at, replaced_by_id FROM refresh_tokens WHERE token_hash = $1',
+      [createHash('sha256').update(unrelatedRawToken).digest('hex')],
+    );
+    expect(unrelatedToken.rowCount).toBe(1);
+    const unrelatedFamilyId = unrelatedToken.rows[0].family_id;
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/logout')
+      .set('Cookie', `${loginSessionCsrfCookie}; ${registrationRefreshCookie}`)
+      .set('X-CSRF-Token', loginSessionCsrfToken)
+      .expect(403);
+
     const response = await request(app.getHttpServer())
       .post('/api/v1/auth/logout')
-      .set('Cookie', `${csrfCookie}; ${registrationRefreshCookie}`)
-      .set('X-CSRF-Token', csrfToken)
+      .set(
+        'Cookie',
+        `${registrationSessionCsrfCookie}; ${registrationRefreshCookie}`,
+      )
+      .set('X-CSRF-Token', registrationSessionCsrfToken)
       .expect(204);
 
     expect(response.headers['set-cookie']).toHaveLength(3);
@@ -337,11 +410,9 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
 
     const unaffectedFamily = await pgClient.query<DbRefreshTokenRow>(
       'SELECT id, token_hash, family_id, expires_at, revoked_at, replaced_by_id FROM refresh_tokens WHERE family_id = $1',
-      [loginFamilyId],
+      [unrelatedFamilyId],
     );
-    expect(unaffectedFamily.rowCount).toBe(2);
-    expect(
-      unaffectedFamily.rows.every((token) => token.revoked_at !== null),
-    ).toBe(true);
+    expect(unaffectedFamily.rowCount).toBe(1);
+    expect(unaffectedFamily.rows[0].revoked_at).toBeNull();
   });
 });

@@ -361,5 +361,6 @@ model RefreshToken {
 
   @@index([userId, expiresAt])
   @@index([familyId, revokedAt])
+  @@index([expiresAt])
   @@map("refresh_tokens")
 }

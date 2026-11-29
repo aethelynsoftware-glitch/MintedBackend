@@ -38,13 +38,7 @@ export class AuthController {
   @Get('csrf')
   getCsrfToken(@Res({ passthrough: true }) response: Response) {
     const csrfToken = this.csrfService.createToken();
-    response.cookie('minted_csrf', csrfToken, {
-      httpOnly: false,
-      secure: this.environment.NODE_ENV !== 'development',
-      sameSite: this.environment.NODE_ENV === 'production' ? 'none' : 'lax',
-      path: AUTH_COOKIE_PATH,
-      maxAge: 15 * 60 * 1000,
-    });
+    response.cookie('minted_csrf', csrfToken, this.csrfCookieOptions());
     return { csrfToken };
   }
 
@@ -57,8 +51,8 @@ export class AuthController {
     @Res({ passthrough: true }) response: Response,
   ) {
     const session = await this.authService.register(dto);
-    this.setSessionCookies(response, session);
-    return { user: session.user };
+    const csrfToken = this.setSessionCookies(response, session);
+    return { user: session.user, csrfToken };
   }
 
   @Post('login')
@@ -70,8 +64,8 @@ export class AuthController {
     @Res({ passthrough: true }) response: Response,
   ) {
     const session = await this.authService.login(dto);
-    this.setSessionCookies(response, session);
-    return { user: session.user };
+    const csrfToken = this.setSessionCookies(response, session);
+    return { user: session.user, csrfToken };
   }
 
   @Post('refresh')
@@ -84,8 +78,8 @@ export class AuthController {
     const session = await this.authService.refresh(
       this.getCookie(request, 'minted_refresh'),
     );
-    this.setSessionCookies(response, session);
-    return { user: session.user };
+    const csrfToken = this.setSessionCookies(response, session);
+    return { user: session.user, csrfToken };
   }
 
   @Post('logout')
@@ -105,14 +99,14 @@ export class AuthController {
     return this.authService.getCurrentUser(request.user!.userId);
   }
 
-  private setSessionCookies(response: Response, session: AuthSession): void {
+  private setSessionCookies(response: Response, session: AuthSession): string {
     const cookieSettings = {
       secure: this.environment.NODE_ENV !== 'development',
-      sameSite:
-        this.environment.NODE_ENV === 'production'
-          ? ('none' as const)
-          : ('lax' as const),
+      sameSite: 'lax' as const,
       path: AUTH_COOKIE_PATH,
+      ...(this.environment.COOKIE_DOMAIN
+        ? { domain: this.environment.COOKIE_DOMAIN }
+        : {}),
     };
     response.cookie('minted_access', session.accessToken, {
       ...cookieSettings,
@@ -124,20 +118,36 @@ export class AuthController {
       httpOnly: true,
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
+    const csrfToken = this.csrfService.createToken(session.familyId);
+    response.cookie('minted_csrf', csrfToken, this.csrfCookieOptions());
+    return csrfToken;
   }
 
   private clearSessionCookies(response: Response): void {
     const settings = {
       secure: this.environment.NODE_ENV !== 'development',
-      sameSite:
-        this.environment.NODE_ENV === 'production'
-          ? ('none' as const)
-          : ('lax' as const),
+      sameSite: 'lax' as const,
       path: AUTH_COOKIE_PATH,
+      ...(this.environment.COOKIE_DOMAIN
+        ? { domain: this.environment.COOKIE_DOMAIN }
+        : {}),
     };
     response.clearCookie('minted_access', { ...settings, httpOnly: true });
     response.clearCookie('minted_refresh', { ...settings, httpOnly: true });
     response.clearCookie('minted_csrf', { ...settings, httpOnly: false });
+  }
+
+  private csrfCookieOptions() {
+    return {
+      httpOnly: false,
+      secure: this.environment.NODE_ENV !== 'development',
+      sameSite: 'lax' as const,
+      path: AUTH_COOKIE_PATH,
+      maxAge: 15 * 60 * 1000,
+      ...(this.environment.COOKIE_DOMAIN
+        ? { domain: this.environment.COOKIE_DOMAIN }
+        : {}),
+    };
   }
 
   private getCookie(request: Request, name: string): string | undefined {

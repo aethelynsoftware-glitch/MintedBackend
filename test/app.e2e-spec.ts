@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
@@ -11,8 +12,16 @@ import { PrismaService } from './../src/database/prisma.service';
 import { AuthService } from './../src/auth/auth.service';
 
 process.env.NODE_ENV = 'test';
-process.env.DATABASE_URL ??=
-  'postgresql://minted:placeholder@localhost:5432/minted';
+const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+if (
+  !testDatabaseUrl ||
+  new URL(testDatabaseUrl).pathname.slice(1) !== 'minted_test'
+) {
+  throw new Error(
+    'E2E tests require TEST_DATABASE_URL pointing to minted_test',
+  );
+}
+process.env.DATABASE_URL = testDatabaseUrl;
 process.env.JWT_SECRET ??=
   'e2e-secret-for-testing-that-is-at-least-thirty-two-characters';
 process.env.CORS_ORIGIN ??= 'http://localhost:5173';
@@ -26,6 +35,7 @@ describe('AppController (e2e)', () => {
   const session = {
     accessToken: 'test-access-token',
     refreshToken: 'test-refresh-token',
+    familyId: '00000000-0000-4000-8000-000000000099',
     user: {
       id: '00000000-0000-4000-8000-000000000001',
       email: 'person@example.com',
@@ -42,13 +52,38 @@ describe('AppController (e2e)', () => {
     getCurrentUser: jest.fn().mockResolvedValue(session.user),
   };
 
+  function getCsrfToken(body: unknown): string {
+    if (
+      typeof body !== 'object' ||
+      body === null ||
+      !('csrfToken' in body) ||
+      typeof body.csrfToken !== 'string'
+    ) {
+      throw new Error('Expected response to contain a CSRF token');
+    }
+    return body.csrfToken;
+  }
+
+  function getResponseUser(body: unknown): unknown {
+    if (typeof body !== 'object' || body === null || !('user' in body)) {
+      throw new Error('Expected response to contain a user');
+    }
+    return body.user;
+  }
+
   beforeEach(async () => {
     jest.clearAllMocks();
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
       .overrideProvider(PrismaService)
-      .useValue({})
+      .useValue({
+        refreshToken: {
+          findUnique: jest
+            .fn()
+            .mockResolvedValue({ familyId: session.familyId }),
+        },
+      })
       .overrideProvider(AuthService)
       .useValue(authService)
       .compile();
@@ -77,7 +112,7 @@ describe('AppController (e2e)', () => {
       .get('/api/v1/auth/csrf')
       .expect(200);
     const csrfCookie = csrf.headers['set-cookie'][0].split(';')[0];
-    const csrfToken = (csrf.body as { csrfToken: string }).csrfToken;
+    const csrfToken = getCsrfToken(csrf.body as unknown);
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/auth/register')
@@ -91,10 +126,12 @@ describe('AppController (e2e)', () => {
       })
       .expect(201);
 
-    expect(response.body).toEqual({ user: session.user });
+    expect(getResponseUser(response.body as unknown)).toEqual(session.user);
     const cookies = response.headers['set-cookie'] as string[];
-    expect(cookies).toHaveLength(2);
-    for (const cookie of cookies) {
+    expect(cookies).toHaveLength(3);
+    for (const cookie of cookies.filter(
+      (value) => !value.startsWith('minted_csrf='),
+    )) {
       expect(cookie).toContain('HttpOnly');
       expect(cookie).toContain('Secure');
       expect(cookie).toContain('SameSite=Lax');
@@ -102,6 +139,7 @@ describe('AppController (e2e)', () => {
     }
     expect(JSON.stringify(response.body)).not.toContain('passwordHash');
     expect(JSON.stringify(response.body)).not.toContain('test-access-token');
+    expect(getCsrfToken(response.body as unknown).length).toBeGreaterThan(0);
   });
 
   it('logs in and returns a user without exposing session tokens', async () => {
@@ -109,7 +147,7 @@ describe('AppController (e2e)', () => {
       .get('/api/v1/auth/csrf')
       .expect(200);
     const csrfCookie = csrf.headers['set-cookie'][0].split(';')[0];
-    const csrfToken = (csrf.body as { csrfToken: string }).csrfToken;
+    const csrfToken = getCsrfToken(csrf.body as unknown);
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/auth/login')
@@ -118,7 +156,8 @@ describe('AppController (e2e)', () => {
       .send({ email: 'person@example.com', password: 'valid-password-123' })
       .expect(200);
 
-    expect(response.body).toEqual({ user: session.user });
+    expect(getResponseUser(response.body as unknown)).toEqual(session.user);
+    expect(getCsrfToken(response.body as unknown).length).toBeGreaterThan(0);
     expect(JSON.stringify(response.body)).not.toContain('test-access-token');
     expect(authService.login).toHaveBeenCalledWith({
       email: 'person@example.com',
@@ -134,7 +173,7 @@ describe('AppController (e2e)', () => {
       .get('/api/v1/auth/csrf')
       .expect(200);
     const csrfCookie = csrf.headers['set-cookie'][0].split(';')[0];
-    const csrfToken = (csrf.body as { csrfToken: string }).csrfToken;
+    const csrfToken = getCsrfToken(csrf.body as unknown);
 
     await request(app.getHttpServer())
       .post('/api/v1/auth/login')
@@ -162,8 +201,17 @@ describe('AppController (e2e)', () => {
     const csrf = await request(app.getHttpServer())
       .get('/api/v1/auth/csrf')
       .expect(200);
-    const csrfCookie = csrf.headers['set-cookie'][0].split(';')[0];
-    const csrfToken = (csrf.body as { csrfToken: string }).csrfToken;
+    const login = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .set('Cookie', csrf.headers['set-cookie'][0].split(';')[0])
+      .set('X-CSRF-Token', getCsrfToken(csrf.body as unknown))
+      .send({ email: 'person@example.com', password: 'valid-password-123' })
+      .expect(200);
+    const loginCookies = login.headers['set-cookie'] as string[];
+    const csrfCookie = loginCookies
+      .find((cookie) => cookie.startsWith('minted_csrf='))!
+      .split(';')[0];
+    const csrfToken = getCsrfToken(login.body as unknown);
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/auth/refresh')
@@ -172,16 +220,26 @@ describe('AppController (e2e)', () => {
       .expect(200);
 
     expect(authService.refresh).toHaveBeenCalledWith('old-refresh-token');
-    expect(response.body).toEqual({ user: session.user });
-    expect(response.headers['set-cookie']).toHaveLength(2);
+    expect(getResponseUser(response.body as unknown)).toEqual(session.user);
+    expect(getCsrfToken(response.body as unknown).length).toBeGreaterThan(0);
+    expect(response.headers['set-cookie']).toHaveLength(3);
   });
 
   it('revokes refresh on logout and clears session cookies', async () => {
     const csrf = await request(app.getHttpServer())
       .get('/api/v1/auth/csrf')
       .expect(200);
-    const csrfCookie = csrf.headers['set-cookie'][0].split(';')[0];
-    const csrfToken = (csrf.body as { csrfToken: string }).csrfToken;
+    const login = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .set('Cookie', csrf.headers['set-cookie'][0].split(';')[0])
+      .set('X-CSRF-Token', getCsrfToken(csrf.body as unknown))
+      .send({ email: 'person@example.com', password: 'valid-password-123' })
+      .expect(200);
+    const loginCookies = login.headers['set-cookie'] as string[];
+    const csrfCookie = loginCookies
+      .find((cookie) => cookie.startsWith('minted_csrf='))!
+      .split(';')[0];
+    const csrfToken = getCsrfToken(login.body as unknown);
 
     const response = await request(app.getHttpServer())
       .post('/api/v1/auth/logout')
@@ -219,7 +277,7 @@ describe('AppController (e2e)', () => {
       .get('/api/v1/auth/csrf')
       .expect(200);
     const csrfCookie = csrf.headers['set-cookie'][0].split(';')[0];
-    const csrfToken = (csrf.body as { csrfToken: string }).csrfToken;
+    const csrfToken = getCsrfToken(csrf.body as unknown);
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
       await request(app.getHttpServer())

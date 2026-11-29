@@ -188,7 +188,8 @@ describe('AuthService', () => {
       userId: user.id,
       familyId: '00000000-0000-4000-8000-000000000002',
       expiresAt: new Date(now.getTime() + 60_000),
-      revokedAt: new Date(now.getTime() - 10_000),
+      revokedAt: new Date(now.getTime() - 30_000),
+      replacedById: 'next-token-id',
       user,
     });
     transaction.refreshToken.updateMany.mockResolvedValue({ count: 2 });
@@ -214,16 +215,50 @@ describe('AuthService', () => {
     expect(transactionCommitted).toHaveBeenCalledTimes(1);
   });
 
-  it('treats a failed conditional rotation as reuse and commits family revocation', async () => {
+  it('returns refresh_in_progress within the grace window without revoking the family', async () => {
     const now = new Date();
     transaction.refreshToken.findUnique.mockResolvedValue({
-      id: 'raced-token-id',
+      id: 'recently-rotated-token',
       userId: user.id,
-      familyId: '00000000-0000-4000-8000-000000000003',
+      familyId: '00000000-0000-4000-8000-000000000004',
       expiresAt: new Date(now.getTime() + 60_000),
-      revokedAt: null,
+      revokedAt: new Date(now.getTime() - 1_000),
+      replacedById: 'next-token-id',
       user,
     });
+
+    let thrown: unknown;
+    try {
+      await service.refresh('recent-refresh-token');
+    } catch (error: unknown) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(UnauthorizedException);
+    expect((thrown as UnauthorizedException).getResponse()).toMatchObject({
+      code: 'refresh_in_progress',
+    });
+    expect(transaction.refreshToken.updateMany).not.toHaveBeenCalled();
+    expect(transactionCommitted).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a failed conditional rotation as reuse and commits family revocation', async () => {
+    const now = new Date();
+    transaction.refreshToken.findUnique
+      .mockResolvedValueOnce({
+        id: 'raced-token-id',
+        userId: user.id,
+        familyId: '00000000-0000-4000-8000-000000000003',
+        expiresAt: new Date(now.getTime() + 60_000),
+        revokedAt: null,
+        user,
+      })
+      .mockResolvedValueOnce({
+        id: 'raced-token-id',
+        revokedAt: new Date(now.getTime() - 30_000),
+        replacedById: 'next-token-id',
+        familyId: '00000000-0000-4000-8000-000000000003',
+      });
     transaction.refreshToken.updateMany
       .mockResolvedValueOnce({ count: 0 })
       .mockResolvedValueOnce({ count: 2 });

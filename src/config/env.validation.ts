@@ -14,6 +14,24 @@ const environmentSchema = z.object({
       'must be a PostgreSQL connection URL',
     ),
   JWT_SECRET: z.string().min(32),
+  REFRESH_TOKEN_GRACE_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(60)
+    .default(10),
+  COOKIE_DOMAIN: z
+    .string()
+    .transform((value) => (value === '' ? undefined : value))
+    .optional()
+    .refine(
+      (value) =>
+        value === undefined ||
+        /^\.?(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?))*$/.test(
+          value,
+        ),
+      'must be a valid cookie domain without scheme or path',
+    ),
   CORS_ORIGIN: z
     .string()
     .url()
