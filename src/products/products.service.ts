@@ -15,6 +15,13 @@ const BADGE_LABELS: Record<ProductBadge, string> = {
   [ProductBadge.LIMITED]: 'Limited',
 };
 
+function compareStrings(left: string, right: string): number {
+  if (left < right) {
+    return -1;
+  }
+  return left > right ? 1 : 0;
+}
+
 interface ProductCatalogItem {
   name: string;
   slug: string;
@@ -119,6 +126,7 @@ export class ProductsService {
         },
         variants: {
           select: {
+            id: true,
             size: true,
             colorName: true,
             colorHex: true,
@@ -181,9 +189,10 @@ export class ProductsService {
         const rightIndex = sizeOrder.get(right.size) ?? Number.MAX_SAFE_INTEGER;
         return (
           leftIndex - rightIndex ||
-          left.size.localeCompare(right.size) ||
-          left.colorName.localeCompare(right.colorName) ||
-          left.sku.localeCompare(right.sku)
+          compareStrings(left.size, right.size) ||
+          compareStrings(left.colorName, right.colorName) ||
+          compareStrings(left.sku, right.sku) ||
+          compareStrings(left.id, right.id)
         );
       });
 
@@ -220,9 +229,7 @@ export class ProductsService {
             },
           }
         : {}),
-      ...(query.style
-        ? { style: { equals: query.style.trim(), mode: 'insensitive' } }
-        : {}),
+      ...(query.style ? { style: { equals: query.style } } : {}),
       ...(query.minPrice !== undefined || query.maxPrice !== undefined
         ? {
             price: {

@@ -20,6 +20,24 @@ import {
 } from 'class-validator';
 
 const SORT_OPTIONS = ['price-asc', 'price-desc', 'newest'] as const;
+const STYLE_OPTIONS = [
+  'Casual',
+  'Oversized',
+  'Streetwear',
+  'Formal minimal',
+] as const;
+
+function normalizeStyle({ value }: { value: unknown }): unknown {
+  if (typeof value !== 'string') {
+    return value;
+  }
+  const trimmed = value.trim();
+  return (
+    STYLE_OPTIONS.find(
+      (style) => style.toLowerCase() === trimmed.toLowerCase(),
+    ) ?? trimmed
+  );
+}
 
 function splitCommaSeparated({ value }: { value: unknown }): unknown {
   if (typeof value !== 'string') {
@@ -86,13 +104,10 @@ export class ProductsQueryDto {
   colors?: string[];
 
   @IsOptional()
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim() : value,
-  )
+  @Transform(normalizeStyle)
   @IsString()
-  @MinLength(1)
-  @MaxLength(80)
-  style?: string;
+  @IsIn(STYLE_OPTIONS)
+  style?: (typeof STYLE_OPTIONS)[number];
 
   @IsOptional()
   @IsIn(SORT_OPTIONS)

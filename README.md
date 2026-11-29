@@ -123,7 +123,12 @@ Product filters use PostgreSQL relation existence checks; page stock totals are
 loaded in one grouped query, not one query per product.
 
 Sizes are trimmed, uppercased, and checked against category-specific allowed
-lists in the service (for example, camisetas XS–XL and footwear 39–43). Money fields are serialized as
+lists in the service (for example, camisetas XS–XL and footwear 39–43). `style`
+is trimmed and matched case-insensitively against the closed set `Casual`,
+`Oversized`, `Streetwear`, and `Formal minimal`; unknown values, including `%`
+and `_`, return 400 instead of reaching SQL. `colors` uses an exact
+`LOWER(color_name) IN (LOWER($n))` comparison, so `%` and `_` are literal
+characters and not `ILIKE` wildcards. Money fields are serialized as
 decimal strings with two fractional digits, for example `"45.00"`; the
 frontend must keep prices as strings for monetary calculations rather than
 relying on JavaScript floating-point values. HU-003 does not require text
@@ -151,10 +156,44 @@ variants ordered by the category's configured size list, and up to four active
 related products ordered by creation time and ID. Detail prices use the same
 two-decimal string format as the catalog.
 
-The current product model only has a free-form description, not a validated
-fabric-specification contract. The detail endpoint returns that description
-and does not invent a `specifications` JSONB schema until the business defines
-the fields and validation rules.
+Detail responses are cached only for anonymous requests. The presence of a
+`minted_access` cookie, a `minted_refresh` cookie, or an `Authorization` header
+forces `Cache-Control: private, no-store` and `Vary: Cookie`
+(`Vary: Cookie, Authorization` when an `Authorization` header is present), also
+on 404 responses. An expired or invalid access cookie is still treated as
+anonymous for authorization purposes, but its presence disables public caching.
+
+Exact stock remains exposed in catalog and detail responses because HU-003 and
+HU-004 explicitly require consolidated stock and stock per variant. Hiding it
+behind `inStock`/`lowStock` flags would break those acceptance criteria and the
+frontend contract planned for Commit 16, so no such replacement is made here.
+If the business later chooses to hide inventory levels, the change must update
+the HUs and the frontend together before Commit 16; the low-stock threshold
+already defined for HU-011 is `stock_quantity <= 5`.
+
+The Prisma-generated size/color filter was captured with `log: ['query']` and
+replayed with bound parameters through `PREPARE ... AS` and
+`EXPLAIN (ANALYZE, BUFFERS) EXECUTE` on a migrated temporary database with
+20,000 products and 100,000 variants. Both the generated `COUNT` and page
+queries use `Bitmap Index Scan on product_variants_available_size_color_product_idx`
+with `Index Cond: (((size)::text = 'M'::text) AND (lower((color_name)::text) = 'negro'::text))`.
+Execution time was 10.9 ms (`COUNT`) and 14.1 ms (page); without that partial
+index the same plans took 74.0 ms and 73.9 ms. `prisma migrate diff` from both
+the migrated database and the migration history to `prisma/schema.prisma`
+produced an empty migration, so no new index migration is needed and no
+functional or partial index is proposed for deletion.
+
+Fabric specifications remain a registered debt. `mockData.ts` has no
+`specifications` field: the frontend `ProductPage.tsx` hardcodes
+`materials`, `care`, and `shipping`, while HU-004 requires specifications in
+the detail response. Plan: before Commit 16 add a new migration with
+`products.specifications jsonb NOT NULL DEFAULT '{}'::jsonb`, define a
+validated server-side contract for those keys, seed the demo values, expose the
+field in `GET /api/v1/products/:slugOrId`, and consume it in the Commit 16
+frontend client.
+
+The current detail endpoint therefore returns the free-form description only
+until that migration exists.
 
 The global CSRF guard requires a valid token on every unsafe HTTP method.
 Login and registration are explicit pre-authentication CSRF cases; refresh,
@@ -171,6 +210,15 @@ es exponer frontend y API bajo el mismo origen, por ejemplo servir la API con
 un proxy inverso en `/api`. Como alternativa, usa subdominios del mismo dominio
 registrable (por ejemplo `shop.marca.example` y `api.marca.example`) con
 `SameSite=Lax`.
+
+Si Cloudflare está delante del frontend o del proxy `/api`, añade una regla de
+**Bypass cache** para cualquier petición que envíe una cookie `minted_*` (por
+ejemplo `Cookie` contenga `minted_access=`, `minted_refresh=` o
+`minted_csrf=`; más adelante también `cart_session_id=`). Esto evita que una
+respuesta de detalle autenticada —marcada por la API como
+`private, no-store`— sea reutilizada para anónimos por una capa intermedia. La
+regla debe aplicar también a respuestas 404. No sustituye las cabeceras de la
+API: ambas defensas son necesarias.
 
 Configura `CORS_ORIGIN` como el origen frontend exacto de cada instancia
 (incluyendo esquema y puerto cuando corresponda), nunca `*`. `COOKIE_DOMAIN` es

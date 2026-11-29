@@ -266,6 +266,8 @@ describe('Product detail (real PostgreSQL e2e)', () => {
     const bySlug = await request(app.getHttpServer())
       .get(`/api/v1/products/${activeProduct.slug}`)
       .expect(200);
+    expect(bySlug.headers['cache-control']).toBe('public, max-age=30');
+    expect(bySlug.headers.vary).toBeUndefined();
     const slugBody = bySlug.body as ProductDetailResponse;
     expect(slugBody).toMatchObject({
       id: activeProduct.id,
@@ -323,7 +325,10 @@ describe('Product detail (real PostgreSQL e2e)', () => {
         .expect(404);
 
       expect(anonymous.body).toEqual(missing.body);
+      expect(anonymous.headers['cache-control']).toBe('public, max-age=30');
       expect(customer.body).toEqual(missing.body);
+      expect(customer.headers['cache-control']).toBe('private, no-store');
+      expect(customer.headers.vary).toBe('Cookie');
     }
   });
 
@@ -336,6 +341,8 @@ describe('Product detail (real PostgreSQL e2e)', () => {
         .set('Cookie', adminCookie)
         .expect(200);
       expect((response.body as ProductDetailResponse).id).toBe(product.id);
+      expect(response.headers['cache-control']).toBe('private, no-store');
+      expect(response.headers.vary).toBe('Cookie');
     }
   });
 
@@ -352,8 +359,20 @@ describe('Product detail (real PostgreSQL e2e)', () => {
       expect((response.body as ProductDetailResponse).id).toBe(
         activeProduct.id,
       );
+      expect(response.headers['cache-control']).toBe('private, no-store');
+      expect(response.headers.vary).toBe('Cookie');
     },
   );
+
+  it('marks Authorization-header requests as private even without a session cookie', async () => {
+    const response = await request(app.getHttpServer())
+      .get(`/api/v1/products/${activeProduct.slug}`)
+      .set('Authorization', 'Bearer not-used-by-optional-auth')
+      .expect(200);
+    expect((response.body as ProductDetailResponse).id).toBe(activeProduct.id);
+    expect(response.headers['cache-control']).toBe('private, no-store');
+    expect(response.headers.vary).toBe('Cookie, Authorization');
+  });
 
   it('returns up to four deterministic active related products or an empty list', async () => {
     const relatedResponse = await request(app.getHttpServer())

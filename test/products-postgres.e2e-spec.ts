@@ -40,7 +40,9 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
   const categorySlug = 'camisetas';
   const fixtureId = randomUUID();
   const fixtureSkuPrefix = `E2E-CAT-${fixtureId.slice(0, 8)}`;
-  const fixtureStyle = `e2e-style-${fixtureId.slice(0, 8)}`;
+  const fixtureStyle = 'Casual';
+  const mismatchStyle = 'Oversized';
+  const unavailableStyle = 'Streetwear';
 
   beforeAll(async () => {
     if (!testDbUrl || new URL(testDbUrl).pathname.slice(1) !== 'minted_test') {
@@ -161,7 +163,7 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
         categoryId,
         mismatchSku,
         `${fixtureSkuPrefix.toLowerCase()}-mismatch`,
-        `${fixtureStyle}-mismatch`,
+        mismatchStyle,
       ],
     );
     await pgClient.query(
@@ -190,7 +192,7 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
         categoryId,
         unavailableSku,
         `${fixtureSkuPrefix.toLowerCase()}-unavailable`,
-        `${fixtureStyle}-unavailable`,
+        unavailableStyle,
       ],
     );
     await pgClient.query(
@@ -317,7 +319,7 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
       .get('/api/v1/products')
       .query({
         category: categorySlug,
-        style: `${fixtureStyle}-mismatch`,
+        style: mismatchStyle,
         sizes: 'M',
         colors: 'Negro',
       })
@@ -328,7 +330,7 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
       .get('/api/v1/products')
       .query({
         category: categorySlug,
-        style: `${fixtureStyle}-unavailable`,
+        style: unavailableStyle,
         sizes: 'M',
         colors: 'Negro',
       })
@@ -375,6 +377,28 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
       .get('/api/v1/products')
       .query({ style: '   ' })
       .expect(400);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/products')
+      .query({ style: '%' })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/products')
+      .query({ style: '_asual' })
+      .expect(400);
+
+    const lowercaseStyle = await request(app.getHttpServer())
+      .get('/api/v1/products')
+      .query({ category: categorySlug, style: 'casual', limit: 1 })
+      .expect(200);
+    expect((lowercaseStyle.body as ProductListResponse).meta.total).toBe(14);
+
+    const wildcardColor = await request(app.getHttpServer())
+      .get('/api/v1/products')
+      .query({ category: categorySlug, style: fixtureStyle, colors: '%' })
+      .expect(200);
+    expect((wildcardColor.body as ProductListResponse).meta.total).toBe(0);
   });
 
   it('supports price-desc and newest ordering with deterministic tie breakers', async () => {
