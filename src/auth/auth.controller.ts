@@ -11,8 +11,8 @@ import {
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { validateEnvironment } from '../config/env.validation';
-import { AuthGuard } from './auth.guard';
 import type { AuthenticatedRequest } from './auth.guard';
+import { Public } from './auth.decorators';
 import { AuthService, AuthSession } from './auth.service';
 import { CsrfGuard } from './csrf.guard';
 import { CsrfService } from './csrf.service';
@@ -36,6 +36,7 @@ export class AuthController {
   ) {}
 
   @Get('csrf')
+  @Public()
   getCsrfToken(@Res({ passthrough: true }) response: Response) {
     const csrfToken = this.csrfService.createToken();
     response.cookie('minted_csrf', csrfToken, this.csrfCookieOptions());
@@ -43,6 +44,7 @@ export class AuthController {
   }
 
   @Post('register')
+  @Public()
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(ThrottlerGuard, CsrfGuard)
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
@@ -56,6 +58,7 @@ export class AuthController {
   }
 
   @Post('login')
+  @Public()
   @HttpCode(HttpStatus.OK)
   @UseGuards(ThrottlerGuard, CsrfGuard)
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
@@ -69,6 +72,7 @@ export class AuthController {
   }
 
   @Post('refresh')
+  @Public()
   @HttpCode(HttpStatus.OK)
   @UseGuards(CsrfGuard)
   async refresh(
@@ -83,6 +87,7 @@ export class AuthController {
   }
 
   @Post('logout')
+  @Public()
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(CsrfGuard)
   async logout(
@@ -94,9 +99,8 @@ export class AuthController {
   }
 
   @Get('me')
-  @UseGuards(AuthGuard)
   getCurrentUser(@Req() request: AuthenticatedRequest) {
-    return this.authService.getCurrentUser(request.user!.userId);
+    return this.authService.getCurrentUser(request.user!.id);
   }
 
   private setSessionCookies(response: Response, session: AuthSession): string {

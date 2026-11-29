@@ -1,12 +1,14 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { JwtModule } from '@nestjs/jwt';
 import { validateEnvironment } from '../config/env.validation';
 import { PrismaModule } from '../database/prisma.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
-import { AuthGuard } from './auth.guard';
+import { JwtAuthGuard } from './auth.guard';
 import { CsrfGuard } from './csrf.guard';
 import { CsrfService } from './csrf.service';
+import { RolesGuard } from './roles.guard';
 
 @Module({
   imports: [
@@ -23,7 +25,15 @@ import { CsrfService } from './csrf.service';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, AuthGuard, CsrfGuard, CsrfService],
+  providers: [
+    AuthService,
+    JwtAuthGuard,
+    RolesGuard,
+    CsrfGuard,
+    CsrfService,
+    { provide: APP_GUARD, useExisting: JwtAuthGuard },
+    { provide: APP_GUARD, useExisting: RolesGuard },
+  ],
   exports: [AuthService],
 })
 export class AuthModule {}

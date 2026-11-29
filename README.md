@@ -84,10 +84,9 @@ only as SHA-256 hashes in `refresh_tokens`, with expiry, revocation, and
 replacement linkage. Access-token claims include `userId`, `email`, and `role`.
 Passwords must be 12–128 characters and are hashed with Argon2id.
 Refresh-token reuse revokes only the matching token family, not the user's
-other sessions. Clients must serialize refresh calls: if two requests race
-with the same token, one rotation succeeds and the detected replay revokes that
-family; there is no grace window because raw refresh tokens are not stored and
-the server cannot safely reproduce the same response token.
+other sessions. Clients should serialize refresh calls; a short configurable
+grace window handles legitimate concurrent requests that present the same
+recently rotated token.
 
 Refresh token rotation has a configurable 10-second grace window
 (`REFRESH_TOKEN_GRACE_SECONDS`, range 0–60). A replay of a just-rotated token
@@ -95,6 +94,14 @@ returns HTTP 401 with code `refresh_in_progress` and does not revoke the family.
 Outside that window, reuse revokes all active tokens in that family. The
 `refresh_tokens.expires_at` index supports periodic purging of expired token
 rows; schedule cleanup with the deployment's database maintenance job.
+
+Every route is protected by the global `JwtAuthGuard` unless explicitly marked
+`@Public()`. `RolesGuard` enforces `@Roles(UserRole.ADMIN)` using the user's
+current role from PostgreSQL, not the role claim in the access token; role
+changes therefore take effect on the next request. The authenticated principal
+uses the database user ID (`request.user.id`) when resolving user-owned data.
+Access tokens expire after 15 minutes; this limits exposure of other token
+claims, while authorization decisions always use the current database role.
 
 The following backend concerns are intentionally deferred: generic registration
 responses after email delivery is implemented; revoking all sessions after a

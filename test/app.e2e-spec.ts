@@ -78,6 +78,13 @@ describe('AppController (e2e)', () => {
     })
       .overrideProvider(PrismaService)
       .useValue({
+        user: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: session.user.id,
+            email: session.user.email,
+            role: session.user.role,
+          }),
+        },
         refreshToken: {
           findUnique: jest
             .fn()

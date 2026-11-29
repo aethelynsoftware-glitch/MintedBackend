@@ -1,13 +1,25 @@
 import 'dotenv/config';
 import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication } from '@nestjs/common';
+import { Controller, Get, INestApplication } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { Client } from 'pg';
 import { createHash } from 'node:crypto';
+import { UserRole } from '../generated/prisma/enums';
 import { AppModule } from '../src/app.module';
+import { Roles } from '../src/auth/auth.decorators';
 import { configureApplication } from '../src/app.setup';
 import { validateEnvironment } from '../src/config/env.validation';
+
+@Controller('e2e/admin')
+class E2eAdminController {
+  @Get('access')
+  @Roles(UserRole.ADMIN)
+  getAccess(): { role: 'ADMIN' } {
+    return { role: 'ADMIN' };
+  }
+}
 
 interface DbUserRow {
   id: string;
@@ -71,6 +83,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
+      controllers: [E2eAdminController],
     }).compile();
 
     app = moduleFixture.createNestApplication();
@@ -414,5 +427,78 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     );
     expect(unaffectedFamily.rowCount).toBe(1);
     expect(unaffectedFamily.rows[0].revoked_at).toBeNull();
+  });
+
+  it('enforces JWT authentication and the current database admin role', async () => {
+    const url = '/api/v1/e2e/admin/access';
+    await request(app.getHttpServer()).get(url).expect(401);
+    await request(app.getHttpServer())
+      .get(url)
+      .set('Cookie', accessCookie)
+      .expect(403);
+
+    const user = await pgClient.query<{ id: string }>(
+      'SELECT id FROM users WHERE email = $1',
+      [testUser.email],
+    );
+    expect(user.rowCount).toBe(1);
+
+    const token = accessCookie.slice('minted_access='.length);
+    const [header, payload, signature] = token.split('.');
+    const tamperedToken = `${header}.${payload}.${signature[0] === 'a' ? 'b' : 'a'}${signature.slice(1)}`;
+    await request(app.getHttpServer())
+      .get(url)
+      .set('Cookie', `minted_access=${tamperedToken}`)
+      .expect(401);
+
+    const jwtService = app.get(JwtService);
+    const expiredToken = await jwtService.signAsync(
+      {
+        userId: user.rows[0].id,
+        email: testUser.email,
+        role: 'ADMIN',
+      },
+      { expiresIn: '-1s' },
+    );
+    await request(app.getHttpServer())
+      .get(url)
+      .set('Cookie', `minted_access=${expiredToken}`)
+      .expect(401);
+
+    const unsignedHeader = Buffer.from(
+      JSON.stringify({ alg: 'none', typ: 'JWT' }),
+    ).toString('base64url');
+    const unsignedPayload = Buffer.from(
+      JSON.stringify({
+        userId: user.rows[0].id,
+        email: testUser.email,
+        role: 'ADMIN',
+        exp: Math.floor(Date.now() / 1000) + 60,
+      }),
+    ).toString('base64url');
+    await request(app.getHttpServer())
+      .get(url)
+      .set('Cookie', `minted_access=${unsignedHeader}.${unsignedPayload}.`)
+      .expect(401);
+
+    await pgClient.query('UPDATE users SET role = $1 WHERE id = $2', [
+      'ADMIN',
+      user.rows[0].id,
+    ]);
+
+    await request(app.getHttpServer())
+      .get(url)
+      .set('Cookie', accessCookie)
+      .expect(200)
+      .expect({ role: 'ADMIN' });
+
+    await pgClient.query('UPDATE users SET role = $1 WHERE id = $2', [
+      'CUSTOMER',
+      user.rows[0].id,
+    ]);
+    await request(app.getHttpServer())
+      .get(url)
+      .set('Cookie', accessCookie)
+      .expect(403);
   });
 });
