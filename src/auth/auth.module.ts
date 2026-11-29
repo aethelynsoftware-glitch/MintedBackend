@@ -33,6 +33,7 @@ import { RolesGuard } from './roles.guard';
     CsrfService,
     { provide: APP_GUARD, useExisting: JwtAuthGuard },
     { provide: APP_GUARD, useExisting: RolesGuard },
+    { provide: APP_GUARD, useExisting: CsrfGuard },
   ],
   exports: [AuthService, CsrfGuard, CsrfService],
 })

@@ -49,7 +49,13 @@ export class ProductsService {
 
     const where: Prisma.ProductWhereInput = {
       status: ProductStatus.ACTIVE,
-      ...(query.category ? { category: { is: { slug: query.category } } } : {}),
+      ...(query.category
+        ? {
+            category: {
+              is: { slug: query.category, isActive: true },
+            },
+          }
+        : {}),
       ...(query.style
         ? { style: { equals: query.style.trim(), mode: 'insensitive' } }
         : {}),
@@ -70,11 +76,17 @@ export class ProductsService {
             variants: {
               some: {
                 ...(normalizedSizes?.length
-                  ? { size: { in: normalizedSizes } }
+                  ? {
+                      size: { in: normalizedSizes },
+                      stockQuantity: { gt: 0 },
+                    }
                   : {}),
                 ...(query.colors?.length
                   ? {
-                      colorName: { in: query.colors },
+                      colorName: {
+                        in: query.colors,
+                        mode: 'insensitive',
+                      },
                     }
                   : {}),
               },

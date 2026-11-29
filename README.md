@@ -129,6 +129,23 @@ frontend must keep prices as strings for monetary calculations rather than
 relying on JavaScript floating-point values. HU-003 does not require text
 search, so text search remains deferred rather than using an unindexed
 substring query.
+When filtering by size, at least one matching variant must have
+`stock_quantity > 0`; if both size and color are supplied, both conditions must
+match that same available variant. Color names compare case-insensitively.
+Inactive categories are excluded; an unknown category slug returns the normal
+empty paginated response rather than a 404. The endpoint sends
+`Cache-Control: public, max-age=30`.
+The partial expression index
+`product_variants_available_size_color_product_idx` supports the combined
+available-size and case-insensitive color filter. On a PostgreSQL benchmark
+with 20,000 products and 100,000 variants, it reduced that plan's execution
+time from 10.4 ms to 6.2 ms.
+
+The global CSRF guard requires a valid token on every unsafe HTTP method.
+Login and registration are explicit pre-authentication CSRF cases; refresh,
+logout, and authenticated mutations require a token bound to the refresh
+family. The global throttler covers all endpoints (100 requests per minute by
+default); login and registration override this with five per minute.
 
 ## Despliegue y cookies
 

@@ -1,12 +1,6 @@
 import 'dotenv/config';
 import { Test, TestingModule } from '@nestjs/testing';
-import {
-  Controller,
-  Get,
-  INestApplication,
-  Post,
-  UseGuards,
-} from '@nestjs/common';
+import { Controller, Get, INestApplication, Post } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
 import { App } from 'supertest/types';
@@ -16,11 +10,8 @@ import { UserRole } from '../generated/prisma/enums';
 import { AppModule } from '../src/app.module';
 import { AuthModule } from '../src/auth/auth.module';
 import { Roles } from '../src/auth/auth.decorators';
-import { CsrfGuard } from '../src/auth/csrf.guard';
-import { CsrfService } from '../src/auth/csrf.service';
 import { configureApplication } from '../src/app.setup';
 import { validateEnvironment } from '../src/config/env.validation';
-import { PrismaService } from '../src/database/prisma.service';
 
 @Controller('e2e/admin')
 class E2eAdminController {
@@ -32,7 +23,6 @@ class E2eAdminController {
 
   @Post('access')
   @Roles(UserRole.ADMIN)
-  @UseGuards(CsrfGuard)
   updateAccess(): { role: 'ADMIN' } {
     return { role: 'ADMIN' };
   }
@@ -101,14 +91,6 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule, AuthModule],
       controllers: [E2eAdminController],
-      providers: [
-        {
-          provide: CsrfGuard,
-          useFactory: (csrfService: CsrfService, prisma: PrismaService) =>
-            new CsrfGuard(csrfService, prisma),
-          inject: [CsrfService, PrismaService],
-        },
-      ],
     }).compile();
 
     app = moduleFixture.createNestApplication();

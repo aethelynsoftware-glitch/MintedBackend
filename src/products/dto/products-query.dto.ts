@@ -86,7 +86,11 @@ export class ProductsQueryDto {
   colors?: string[];
 
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
   @IsString()
+  @MinLength(1)
   @MaxLength(80)
   style?: string;
 

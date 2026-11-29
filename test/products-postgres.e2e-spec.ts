@@ -35,6 +35,7 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
   let pgClient: Client;
   let categoryId: string;
   let categoryCreated = false;
+  let categoryWasActive: boolean | undefined;
   const testDbUrl = process.env.TEST_DATABASE_URL;
   const categorySlug = 'camisetas';
   const fixtureId = randomUUID();
@@ -58,12 +59,17 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
     pgClient = new Client({ connectionString: databaseUrl.toString() });
     await pgClient.connect();
 
-    const existingCategory = await pgClient.query<{ id: string }>(
-      'SELECT id FROM categories WHERE slug = $1',
-      [categorySlug],
-    );
+    const existingCategory = await pgClient.query<{
+      id: string;
+      is_active: boolean;
+    }>('SELECT id, is_active FROM categories WHERE slug = $1', [categorySlug]);
     if (existingCategory.rowCount) {
       categoryId = existingCategory.rows[0].id;
+      categoryWasActive = existingCategory.rows[0].is_active;
+      await pgClient.query(
+        'UPDATE categories SET is_active = true WHERE id = $1',
+        [categoryId],
+      );
     } else {
       categoryId = randomUUID();
       await pgClient.query(
@@ -121,6 +127,12 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
           `https://example.test/${fixtureId}/${index}/hover.jpg`,
         ],
       );
+      if (index === 1) {
+        await pgClient.query(
+          'DELETE FROM product_images WHERE product_id = $1 AND is_hover = true',
+          [productId],
+        );
+      }
 
       await pgClient.query(
         `INSERT INTO product_variants
@@ -137,6 +149,56 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
         );
       }
     }
+
+    const mismatchProductId = randomUUID();
+    const mismatchSku = `${fixtureSkuPrefix}-mismatch`;
+    await pgClient.query(
+      `INSERT INTO products
+         (id, category_id, sku, name, slug, description, price, status, style, updated_at)
+       VALUES ($1, $2, $3, 'Mismatched variants', $4, 'Catalog fixture', 175.00, 'ACTIVE', $5, now())`,
+      [
+        mismatchProductId,
+        categoryId,
+        mismatchSku,
+        `${fixtureSkuPrefix.toLowerCase()}-mismatch`,
+        `${fixtureStyle}-mismatch`,
+      ],
+    );
+    await pgClient.query(
+      `INSERT INTO product_variants
+         (id, product_id, sku, size, color_name, color_hex, stock_quantity, updated_at)
+       VALUES
+         ($1, $2, $3, 'M', 'Rojo', '#FF0000', 6, now()),
+         ($4, $2, $5, 'L', 'Negro', '#000000', 4, now())`,
+      [
+        randomUUID(),
+        mismatchProductId,
+        `${mismatchSku}-M-ROJO`,
+        randomUUID(),
+        `${mismatchSku}-L-NEGRO`,
+      ],
+    );
+
+    const unavailableProductId = randomUUID();
+    const unavailableSku = `${fixtureSkuPrefix}-unavailable`;
+    await pgClient.query(
+      `INSERT INTO products
+         (id, category_id, sku, name, slug, description, price, status, style, updated_at)
+       VALUES ($1, $2, $3, 'Unavailable size', $4, 'Catalog fixture', 176.00, 'ACTIVE', $5, now())`,
+      [
+        unavailableProductId,
+        categoryId,
+        unavailableSku,
+        `${fixtureSkuPrefix.toLowerCase()}-unavailable`,
+        `${fixtureStyle}-unavailable`,
+      ],
+    );
+    await pgClient.query(
+      `INSERT INTO product_variants
+         (id, product_id, sku, size, color_name, color_hex, stock_quantity, updated_at)
+       VALUES ($1, $2, $3, 'M', 'Negro', '#000000', 0, now())`,
+      [randomUUID(), unavailableProductId, `${unavailableSku}-M-NEGRO`],
+    );
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
@@ -158,6 +220,11 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
         await pgClient.query('DELETE FROM categories WHERE id = $1', [
           categoryId,
         ]);
+      } else if (categoryWasActive !== undefined) {
+        await pgClient.query(
+          'UPDATE categories SET is_active = $1 WHERE id = $2',
+          [categoryWasActive, categoryId],
+        );
       }
       await pgClient.end();
     }
@@ -192,6 +259,7 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
       image: `https://example.test/${fixtureId}/0/main.jpg`,
       imageHover: `https://example.test/${fixtureId}/0/hover.jpg`,
     });
+    expect(firstPageBody.data[1].imageHover).toBeNull();
 
     const secondPage = await request(app.getHttpServer())
       .get('/api/v1/products')
@@ -228,7 +296,7 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
         minPrice: 10,
         maxPrice: 40,
         sizes: 'm,l',
-        colors: 'Negro,Menta',
+        colors: 'negro,menta',
         style: fixtureStyle,
         sort: 'price-asc',
       })
@@ -242,6 +310,71 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
       '30.00',
       '40.00',
     ]);
+  });
+
+  it('requires size and color to match one in-stock variant', async () => {
+    const mismatched = await request(app.getHttpServer())
+      .get('/api/v1/products')
+      .query({
+        category: categorySlug,
+        style: `${fixtureStyle}-mismatch`,
+        sizes: 'M',
+        colors: 'Negro',
+      })
+      .expect(200);
+    expect((mismatched.body as ProductListResponse).meta.total).toBe(0);
+
+    const unavailable = await request(app.getHttpServer())
+      .get('/api/v1/products')
+      .query({
+        category: categorySlug,
+        style: `${fixtureStyle}-unavailable`,
+        sizes: 'M',
+        colors: 'Negro',
+      })
+      .expect(200);
+    expect((unavailable.body as ProductListResponse).meta.total).toBe(0);
+  });
+
+  it('excludes inactive categories and returns an empty list for unknown categories', async () => {
+    await pgClient.query(
+      'UPDATE categories SET is_active = false WHERE id = $1',
+      [categoryId],
+    );
+    try {
+      const inactive = await request(app.getHttpServer())
+        .get('/api/v1/products')
+        .query({ category: categorySlug, style: fixtureStyle })
+        .expect(200);
+      expect((inactive.body as ProductListResponse).meta.total).toBe(0);
+    } finally {
+      await pgClient.query(
+        'UPDATE categories SET is_active = true WHERE id = $1',
+        [categoryId],
+      );
+    }
+
+    const missing = await request(app.getHttpServer())
+      .get('/api/v1/products')
+      .query({ category: `unknown-${fixtureId}` })
+      .expect(200);
+    expect(missing.body).toEqual({
+      data: [],
+      meta: { page: 1, limit: 12, total: 0, totalPages: 0 },
+    });
+  });
+
+  it('sets short public cache headers and rejects blank styles', async () => {
+    const response = await request(app.getHttpServer())
+      .get('/api/v1/products')
+      .query({ limit: 1 })
+      .expect(200);
+    expect(response.headers['cache-control']).toBe('public, max-age=30');
+
+    await request(app.getHttpServer())
+      .get('/api/v1/products')
+      .query({ style: '   ' })
+      .expect(400);
   });
 
   it('supports price-desc and newest ordering with deterministic tie breakers', async () => {
@@ -279,5 +412,20 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
       .get('/api/v1/products')
       .query(query)
       .expect(400);
+  });
+
+  it('is covered by the global throttler', async () => {
+    const forwardedIp = `198.51.100.${Math.floor(Math.random() * 200) + 1}`;
+    for (let requestNumber = 0; requestNumber < 100; requestNumber += 1) {
+      await request(app.getHttpServer())
+        .get('/health')
+        .set('X-Forwarded-For', forwardedIp)
+        .expect(200);
+    }
+
+    await request(app.getHttpServer())
+      .get('/health')
+      .set('X-Forwarded-For', forwardedIp)
+      .expect(429);
   });
 });

@@ -204,6 +204,20 @@ describe('AppController (e2e)', () => {
     expect(authService.login).not.toHaveBeenCalled();
   });
 
+  it('keeps registration explicitly protected by pre-authentication CSRF', async () => {
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/register')
+      .send({
+        email: 'person@example.com',
+        password: 'valid-password-123',
+        firstName: 'Test',
+        lastName: 'Person',
+      })
+      .expect(403);
+
+    expect(authService.register).not.toHaveBeenCalled();
+  });
+
   it('rotates the refresh cookie through the refresh endpoint', async () => {
     const csrf = await request(app.getHttpServer())
       .get('/api/v1/auth/csrf')

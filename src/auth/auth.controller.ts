@@ -6,15 +6,13 @@ import {
   Post,
   Req,
   Res,
-  UseGuards,
 } from '@nestjs/common';
-import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { validateEnvironment } from '../config/env.validation';
 import type { AuthenticatedRequest } from './auth.guard';
 import { Public } from './auth.decorators';
 import { AuthService, AuthSession } from './auth.service';
-import { CsrfGuard } from './csrf.guard';
 import { CsrfService } from './csrf.service';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
@@ -46,7 +44,6 @@ export class AuthController {
   @Post('register')
   @Public()
   @HttpCode(HttpStatus.CREATED)
-  @UseGuards(ThrottlerGuard, CsrfGuard)
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   async register(
     @Body() dto: RegisterDto,
@@ -60,7 +57,6 @@ export class AuthController {
   @Post('login')
   @Public()
   @HttpCode(HttpStatus.OK)
-  @UseGuards(ThrottlerGuard, CsrfGuard)
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   async login(
     @Body() dto: LoginDto,
@@ -74,7 +70,6 @@ export class AuthController {
   @Post('refresh')
   @Public()
   @HttpCode(HttpStatus.OK)
-  @UseGuards(CsrfGuard)
   async refresh(
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
@@ -89,7 +84,6 @@ export class AuthController {
   @Post('logout')
   @Public()
   @HttpCode(HttpStatus.NO_CONTENT)
-  @UseGuards(CsrfGuard)
   async logout(
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,

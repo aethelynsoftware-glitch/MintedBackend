@@ -18,13 +18,21 @@ export class CsrfGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<RequestWithCookies>();
+    if (['GET', 'HEAD', 'OPTIONS'].includes(request.method.toUpperCase())) {
+      return true;
+    }
+
     const cookieToken = request.cookies?.['minted_csrf'];
     const headerToken = request.header('X-CSRF-Token');
     let expectedFamilyId: string | null = null;
+    const usesPreAuthenticationCsrf =
+      request.path.endsWith('/auth/login') ||
+      request.path.endsWith('/auth/register');
     const requiresSessionBinding =
-      request.path.endsWith('/auth/refresh') ||
-      request.path.endsWith('/auth/logout') ||
-      request.user !== undefined;
+      !usesPreAuthenticationCsrf &&
+      (request.path.endsWith('/auth/refresh') ||
+        request.path.endsWith('/auth/logout') ||
+        request.user !== undefined);
 
     if (requiresSessionBinding) {
       const refreshToken = request.cookies?.['minted_refresh'];
