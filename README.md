@@ -141,6 +141,21 @@ available-size and case-insensitive color filter. On a PostgreSQL benchmark
 with 20,000 products and 100,000 variants, it reduced that plan's execution
 time from 10.4 ms to 6.2 ms.
 
+`GET /api/v1/products/:slugOrId` supports a canonical UUID or a lowercase
+hyphenated slug. `@OptionalAuth()` treats missing, invalid, and expired access
+tokens as anonymous; a valid token resolves the user's current role from
+PostgreSQL. Anonymous and customer requests receive the same 404 for missing,
+draft, archived, or inactive-category products; admins can view draft and
+archived products. Detail responses include all images in display order,
+variants ordered by the category's configured size list, and up to four active
+related products ordered by creation time and ID. Detail prices use the same
+two-decimal string format as the catalog.
+
+The current product model only has a free-form description, not a validated
+fabric-specification contract. The detail endpoint returns that description
+and does not invent a `specifications` JSONB schema until the business defines
+the fields and validation rules.
+
 The global CSRF guard requires a valid token on every unsafe HTTP method.
 Login and registration are explicit pre-authentication CSRF cases; refresh,
 logout, and authenticated mutations require a token bound to the refresh

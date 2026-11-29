@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { ProductBadge, ProductStatus } from '../../generated/prisma/enums';
 import { Prisma, type Product } from '../../generated/prisma/client';
 import { PrismaService } from '../database/prisma.service';
@@ -32,6 +36,35 @@ export interface ProductCatalogResponse {
   };
 }
 
+export interface ProductDetailResponse {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  price: string;
+  compareAtPrice: string | null;
+  badge: string | null;
+  style: string | null;
+  rating: string;
+  reviewsCount: number;
+  category: { id: string; name: string; slug: string };
+  images: Array<{
+    id: string;
+    url: string;
+    altText: string | null;
+    displayOrder: number;
+    isHover: boolean;
+  }>;
+  variants: Array<{
+    size: string;
+    colorName: string;
+    colorHex: string;
+    sku: string;
+    stockQuantity: number;
+  }>;
+  related: ProductCatalogItem[];
+}
+
 type CatalogProduct = Pick<
   Product,
   'id' | 'name' | 'slug' | 'price' | 'compareAtPrice' | 'badge'
@@ -42,6 +75,137 @@ type CatalogProduct = Pick<
 @Injectable()
 export class ProductsService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async detail(
+    identifier: string,
+    isAdmin: boolean,
+  ): Promise<ProductDetailResponse> {
+    const isUuid =
+      /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(
+        identifier,
+      );
+    const product = await this.prisma.product.findFirst({
+      where: {
+        ...(isUuid ? { id: identifier } : { slug: identifier }),
+        ...(!isAdmin
+          ? {
+              status: ProductStatus.ACTIVE,
+              category: { is: { isActive: true } },
+            }
+          : {}),
+      },
+      select: {
+        id: true,
+        categoryId: true,
+        name: true,
+        slug: true,
+        description: true,
+        price: true,
+        compareAtPrice: true,
+        badge: true,
+        style: true,
+        ratingCache: true,
+        reviewsCountCache: true,
+        category: { select: { id: true, name: true, slug: true } },
+        images: {
+          orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
+          select: {
+            id: true,
+            url: true,
+            altText: true,
+            displayOrder: true,
+            isHover: true,
+          },
+        },
+        variants: {
+          select: {
+            size: true,
+            colorName: true,
+            colorHex: true,
+            sku: true,
+            stockQuantity: true,
+          },
+        },
+      },
+    });
+
+    if (!product) {
+      throw new NotFoundException('Producto no encontrado');
+    }
+
+    const related = await this.prisma.product.findMany({
+      where: {
+        categoryId: product.categoryId,
+        status: ProductStatus.ACTIVE,
+        id: { not: product.id },
+        category: { is: { isActive: true } },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      take: 4,
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        price: true,
+        compareAtPrice: true,
+        badge: true,
+        images: {
+          orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
+          select: { url: true, isHover: true },
+        },
+      },
+    });
+    const relatedStockRows = related.length
+      ? await this.prisma.productVariant.groupBy({
+          by: ['productId'],
+          where: { productId: { in: related.map(({ id }) => id) } },
+          _sum: { stockQuantity: true },
+        })
+      : [];
+    const stockByProduct = new Map(
+      relatedStockRows.map((row) => [
+        row.productId,
+        row._sum.stockQuantity ?? 0,
+      ]),
+    );
+
+    const sizeOrder = new Map(
+      (CATEGORY_SIZES[product.category.slug] ?? ALL_CATALOG_SIZES).map(
+        (size, index) => [size, index],
+      ),
+    );
+    const variants = product.variants
+      .map((variant) => ({ ...variant, size: variant.size.toUpperCase() }))
+      .sort((left, right) => {
+        const leftIndex = sizeOrder.get(left.size) ?? Number.MAX_SAFE_INTEGER;
+        const rightIndex = sizeOrder.get(right.size) ?? Number.MAX_SAFE_INTEGER;
+        return (
+          leftIndex - rightIndex ||
+          left.size.localeCompare(right.size) ||
+          left.colorName.localeCompare(right.colorName) ||
+          left.sku.localeCompare(right.sku)
+        );
+      });
+
+    return {
+      id: product.id,
+      name: product.name,
+      slug: product.slug,
+      description: product.description,
+      price: product.price.toFixed(2),
+      compareAtPrice: product.compareAtPrice?.toFixed(2) ?? null,
+      badge: product.badge ? BADGE_LABELS[product.badge] : null,
+      style: product.style,
+      rating: product.ratingCache.toFixed(2),
+      reviewsCount: product.reviewsCountCache,
+      category: product.category,
+      images: product.images,
+      variants,
+      related: related.map((relatedProduct) =>
+        this.toCatalogItem(relatedProduct, stockByProduct),
+      ),
+    };
+  }
 
   async list(query: ProductsQueryDto): Promise<ProductCatalogResponse> {
     const normalizedSizes = query.sizes?.map((size) => size.toUpperCase());

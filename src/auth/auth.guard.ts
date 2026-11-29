@@ -8,7 +8,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { PrismaService } from '../database/prisma.service';
-import { IS_PUBLIC_KEY } from './auth.decorators';
+import { IS_PUBLIC_KEY, OPTIONAL_AUTH_KEY } from './auth.decorators';
 
 export interface AuthenticatedUser {
   id: string;
@@ -37,12 +37,16 @@ export class JwtAuthGuard implements CanActivate {
     if (isPublic) {
       return true;
     }
+    const isOptional = this.reflector.getAllAndOverride<boolean>(
+      OPTIONAL_AUTH_KEY,
+      [context.getHandler(), context.getClass()],
+    );
 
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
     const token = request.cookies?.['minted_access'];
 
     if (typeof token !== 'string') {
-      throw new UnauthorizedException('Autenticación requerida');
+      return this.rejectUnauthenticated(isOptional);
     }
 
     let payload: Record<string, unknown>;
@@ -52,7 +56,7 @@ export class JwtAuthGuard implements CanActivate {
         { algorithms: ['HS256'] },
       );
     } catch {
-      throw new UnauthorizedException('Autenticación requerida');
+      return this.rejectUnauthenticated(isOptional);
     }
 
     if (
@@ -60,7 +64,7 @@ export class JwtAuthGuard implements CanActivate {
       typeof payload.email !== 'string' ||
       (payload.role !== 'CUSTOMER' && payload.role !== 'ADMIN')
     ) {
-      throw new UnauthorizedException('Autenticación requerida');
+      return this.rejectUnauthenticated(isOptional);
     }
 
     const user = await this.prisma.user.findUnique({
@@ -68,10 +72,18 @@ export class JwtAuthGuard implements CanActivate {
       select: { id: true, email: true, role: true },
     });
     if (!user) {
-      throw new UnauthorizedException('Autenticación requerida');
+      return this.rejectUnauthenticated(isOptional);
     }
 
     request.user = user;
     return true;
+  }
+
+  private rejectUnauthenticated(isOptional: boolean): boolean {
+    if (isOptional) {
+      return true;
+    }
+
+    throw new UnauthorizedException('Autenticación requerida');
   }
 }
