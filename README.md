@@ -84,6 +84,11 @@ refresh cookies expire in 7 days and are rotated. Refresh tokens are stored
 only as SHA-256 hashes in `refresh_tokens`, with expiry, revocation, and
 replacement linkage. Access-token claims include `userId`, `email`, and `role`.
 Passwords must be 12–128 characters and are hashed with Argon2id.
+Refresh-token reuse revokes only the matching token family, not the user's
+other sessions. Clients must serialize refresh calls: if two requests race
+with the same token, one rotation succeeds and the detected replay revokes that
+family; there is no grace window because raw refresh tokens are not stored and
+the server cannot safely reproduce the same response token.
 
 The following backend concerns are intentionally deferred: persisted size
 `sort_order` and size normalization, a `REFUND_PENDING` order/payment state for
@@ -115,11 +120,11 @@ business logic rather than a database enum.
 
 The order state constraint permits only:
 
-| Fulfillment status | Payment status |
-| --- | --- |
-| `PENDING` | `PENDING` |
-| `PROCESSING`, `SHIPPED`, `DELIVERED` | `PAID` |
-| `CANCELLED` | `PENDING`, `FAILED`, `REFUNDED` |
+| Fulfillment status                   | Payment status                  |
+| ------------------------------------ | ------------------------------- |
+| `PENDING`                            | `PENDING`                       |
+| `PROCESSING`, `SHIPPED`, `DELIVERED` | `PAID`                          |
+| `CANCELLED`                          | `PENDING`, `FAILED`, `REFUNDED` |
 
 `DELIVERED / REFUNDED` is invalid in this lifecycle; refunds after delivery
 require an explicitly modeled return flow. A failed payment must atomically set
@@ -227,14 +232,14 @@ removes the CLI and fails its build if the executable remains.
 
 ## Planned schema and service commits
 
-| Models / behavior | Schema commit | Service/API commit |
-| --- | --- | --- |
-| Addresses | Commit B | New Commit 18: customer profile/address API |
-| Carts and cart items | Commit B | Commit 8 (must precede cart endpoints) |
-| Reviews, wishlists, newsletter subscribers | Commit B | New Commit 18 |
-| Store settings | Commit B | Commit 15 |
-| Payment events | Commit B | Commit 10 |
-| Order counters and stock markers | Commit B | Commit 9 |
+| Models / behavior                          | Schema commit | Service/API commit                          |
+| ------------------------------------------ | ------------- | ------------------------------------------- |
+| Addresses                                  | Commit B      | New Commit 18: customer profile/address API |
+| Carts and cart items                       | Commit B      | Commit 8 (must precede cart endpoints)      |
+| Reviews, wishlists, newsletter subscribers | Commit B      | New Commit 18                               |
+| Store settings                             | Commit B      | Commit 15                                   |
+| Payment events                             | Commit B      | Commit 10                                   |
+| Order counters and stock markers           | Commit B      | Commit 9                                    |
 
 Guest cart session IDs must be generated from at least 32 cryptographically
 random bytes; `expires_at` supports cleanup. The seed commit initializes the

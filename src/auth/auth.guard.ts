@@ -31,8 +31,9 @@ export class AuthGuard implements CanActivate {
     }
 
     try {
-      const payload =
-        await this.jwtService.verifyAsync<Record<string, unknown>>(token);
+      const payload = await this.jwtService.verifyAsync<
+        Record<string, unknown>
+      >(token, { algorithms: ['HS256'] });
       if (
         typeof payload.userId !== 'string' ||
         typeof payload.email !== 'string' ||

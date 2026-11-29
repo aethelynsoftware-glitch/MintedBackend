@@ -16,7 +16,8 @@ import { CsrfService } from './csrf.service';
         const environment = validateEnvironment(process.env);
         return {
           secret: environment.JWT_SECRET,
-          signOptions: { expiresIn: '15m' },
+          signOptions: { expiresIn: '15m', algorithm: 'HS256' },
+          verifyOptions: { algorithms: ['HS256'] },
         };
       },
     }),

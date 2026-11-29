@@ -31,6 +31,7 @@ describe('AuthService', () => {
       update: jest.fn(),
     },
   };
+  const transactionCommitted = jest.fn();
   const createUser = jest.fn();
   const findFirst = jest.fn();
   const updateUser = jest.fn();
@@ -41,8 +42,11 @@ describe('AuthService', () => {
       update: updateUser,
     },
     $transaction: jest.fn(
-      async (callback: (tx: typeof transaction) => Promise<unknown>) =>
-        callback(transaction),
+      async (callback: (tx: typeof transaction) => Promise<unknown>) => {
+        const result = await callback(transaction);
+        transactionCommitted();
+        return result;
+      },
     ),
   } as unknown as PrismaService;
   const signAsync = jest.fn().mockResolvedValue('signed-access-token');
@@ -175,5 +179,82 @@ describe('AuthService', () => {
     expect(transaction.refreshToken.update).toHaveBeenCalledTimes(1);
     expect(result.refreshToken).not.toBe('raw-refresh-token');
     expect(result.user).not.toHaveProperty('passwordHash');
+  });
+
+  it('detects reuse of a revoked refresh token and invalidates the entire token family', async () => {
+    const now = new Date();
+    transaction.refreshToken.findUnique.mockResolvedValue({
+      id: 'revoked-token-id',
+      userId: user.id,
+      familyId: '00000000-0000-4000-8000-000000000002',
+      expiresAt: new Date(now.getTime() + 60_000),
+      revokedAt: new Date(now.getTime() - 10_000),
+      user,
+    });
+    transaction.refreshToken.updateMany.mockResolvedValue({ count: 2 });
+
+    await expect(service.refresh('reused-token')).rejects.toThrow(
+      new UnauthorizedException('Refresh token inválido'),
+    );
+
+    const mockCalls = transaction.refreshToken.updateMany.mock.calls as Array<
+      [
+        {
+          where: { familyId: string; revokedAt: null };
+          data: { revokedAt: Date };
+        },
+      ]
+    >;
+    const updateCall = mockCalls[0][0];
+    expect(updateCall.where).toEqual({
+      familyId: '00000000-0000-4000-8000-000000000002',
+      revokedAt: null,
+    });
+    expect(updateCall.data.revokedAt).toBeInstanceOf(Date);
+    expect(transactionCommitted).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a failed conditional rotation as reuse and commits family revocation', async () => {
+    const now = new Date();
+    transaction.refreshToken.findUnique.mockResolvedValue({
+      id: 'raced-token-id',
+      userId: user.id,
+      familyId: '00000000-0000-4000-8000-000000000003',
+      expiresAt: new Date(now.getTime() + 60_000),
+      revokedAt: null,
+      user,
+    });
+    transaction.refreshToken.updateMany
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 2 });
+
+    await expect(service.refresh('raced-refresh-token')).rejects.toThrow(
+      new UnauthorizedException('Refresh token inválido'),
+    );
+
+    expect(transaction.refreshToken.updateMany).toHaveBeenCalledTimes(2);
+    const calls = transaction.refreshToken.updateMany.mock.calls as Array<
+      [
+        {
+          where: {
+            id?: string;
+            familyId?: string;
+            revokedAt: null;
+          };
+          data: { revokedAt: Date };
+        },
+      ]
+    >;
+    expect(calls[0][0].where).toEqual({
+      id: 'raced-token-id',
+      revokedAt: null,
+    });
+    expect(calls[1][0].where).toEqual({
+      familyId: '00000000-0000-4000-8000-000000000003',
+      revokedAt: null,
+    });
+    expect(calls[1][0].data.revokedAt).toBeInstanceOf(Date);
+    expect(transactionCommitted).toHaveBeenCalledTimes(1);
+    expect(transaction.refreshToken.create).not.toHaveBeenCalled();
   });
 });

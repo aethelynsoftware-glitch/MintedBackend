@@ -7,7 +7,7 @@ import { JwtService } from '@nestjs/jwt';
 import type { Prisma } from '../../generated/prisma/client';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as argon2 from 'argon2';
-import type { PrismaService } from '../database/prisma.service';
+import { PrismaService } from '../database/prisma.service';
 import { hashPassword } from '../security/password-hasher';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
@@ -38,6 +38,11 @@ export interface AuthSession {
   refreshToken: string;
   user: PublicUser;
 }
+
+type RefreshResult =
+  | { kind: 'invalid' }
+  | { kind: 'reuse' }
+  | { kind: 'success'; user: PublicUser; refreshToken: string };
 
 @Injectable()
 export class AuthService {
@@ -104,46 +109,73 @@ export class AuthService {
 
     const tokenHash = this.hashToken(rawToken);
     const now = new Date();
-    const session = await this.prisma.$transaction(async (transaction) => {
-      const current = await transaction.refreshToken.findUnique({
-        where: { tokenHash },
-        include: { user: true },
-      });
+    const result = await this.prisma.$transaction<RefreshResult>(
+      async (transaction) => {
+        const current = await transaction.refreshToken.findUnique({
+          where: { tokenHash },
+          include: { user: true },
+        });
 
-      if (!current || current.revokedAt || current.expiresAt <= now) {
-        throw new UnauthorizedException('Refresh token inválido');
-      }
+        if (!current || current.expiresAt <= now) {
+          return { kind: 'invalid' };
+        }
 
-      const revoked = await transaction.refreshToken.updateMany({
-        where: {
-          id: current.id,
-          revokedAt: null,
-          expiresAt: { gt: now },
-        },
-        data: { revokedAt: now },
-      });
-      if (revoked.count !== 1) {
-        throw new UnauthorizedException('Refresh token inválido');
-      }
+        if (current.revokedAt) {
+          await transaction.refreshToken.updateMany({
+            where: {
+              familyId: current.familyId,
+              revokedAt: null,
+            },
+            data: { revokedAt: now },
+          });
+          return { kind: 'reuse' };
+        }
 
-      const next = await this.createRefreshToken(
-        transaction,
-        current.userId,
-        current.familyId,
-        now,
-      );
-      await transaction.refreshToken.update({
-        where: { id: current.id },
-        data: { replacedById: next.id },
-      });
+        const revoked = await transaction.refreshToken.updateMany({
+          where: {
+            id: current.id,
+            revokedAt: null,
+          },
+          data: { revokedAt: now },
+        });
+        if (revoked.count !== 1) {
+          await transaction.refreshToken.updateMany({
+            where: {
+              familyId: current.familyId,
+              revokedAt: null,
+            },
+            data: { revokedAt: now },
+          });
+          return { kind: 'reuse' };
+        }
 
-      return { user: this.toPublicUser(current.user), refreshToken: next.raw };
-    });
+        const next = await this.createRefreshToken(
+          transaction,
+          current.userId,
+          current.familyId,
+          now,
+        );
+        await transaction.refreshToken.update({
+          where: { id: current.id },
+          data: { replacedById: next.id },
+        });
+
+        return {
+          kind: 'success',
+          user: this.toPublicUser(current.user),
+          refreshToken: next.raw,
+        };
+      },
+    );
+
+    if (result.kind !== 'success') {
+      throw new UnauthorizedException('Refresh token inválido');
+    }
 
     return {
-      ...(await this.signAccessToken(session.user)),
-      refreshToken: session.refreshToken,
-      user: session.user,
+      ...(await this.signAccessToken(result.user)),
+      refreshToken: result.refreshToken,
+      user: result.user,
     };
   }
 
@@ -152,12 +184,23 @@ export class AuthService {
       return;
     }
 
-    await this.prisma.refreshToken.updateMany({
-      where: {
-        tokenHash: this.hashToken(rawToken),
-        revokedAt: null,
-      },
-      data: { revokedAt: new Date() },
+    const tokenHash = this.hashToken(rawToken);
+    await this.prisma.$transaction(async (transaction) => {
+      const token = await transaction.refreshToken.findUnique({
+        where: { tokenHash },
+        select: { familyId: true },
+      });
+      if (!token) {
+        return;
+      }
+
+      await transaction.refreshToken.updateMany({
+        where: {
+          familyId: token.familyId,
+          revokedAt: null,
+        },
+        data: { revokedAt: new Date() },
+      });
     });
   }
 
