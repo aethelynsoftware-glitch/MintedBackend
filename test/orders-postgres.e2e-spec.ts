@@ -788,6 +788,43 @@ describe('Orders (real PostgreSQL e2e)', () => {
     }
   });
 
+  it('rechecks product status after waiting for a concurrent catalog edit', async () => {
+    const client = await guestWithItem(variants.archiveLater.id, 1);
+    const backend = await pgClient.query<{ pid: number }>(
+      'SELECT pg_backend_pid() AS pid',
+    );
+    await pgClient.query('BEGIN');
+    let pending: ReturnType<typeof postOrder> | undefined;
+    try {
+      await pgClient.query(
+        "UPDATE products SET status='ARCHIVED' WHERE id=$1",
+        [archiveLaterProductId],
+      );
+      pending = postOrder(client);
+      let waiting = false;
+      for (let attempt = 0; attempt < 40 && !waiting; attempt += 1) {
+        const result = await pgClient.query<{ blocked: boolean }>(
+          'SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked',
+          [backend.rows[0]!.pid],
+        );
+        waiting = result.rows[0]!.blocked;
+        if (!waiting)
+          await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      }
+      expect(waiting).toBe(true);
+      await pgClient.query('COMMIT');
+      const response = await pending;
+      expectStatus(response, 400);
+      expect(await stockOf(variants.archiveLater.id)).toBe(5);
+    } finally {
+      await pgClient.query('ROLLBACK');
+      if (pending) await pending;
+      await pgClient.query("UPDATE products SET status='ACTIVE' WHERE id=$1", [
+        archiveLaterProductId,
+      ]);
+    }
+  });
+
   it('rejects an archived product without deducting stock and rejects an empty cart', async () => {
     const client = await newClient();
     expectStatus(await postItem(client, variants.archiveLater.id, 1), 200);

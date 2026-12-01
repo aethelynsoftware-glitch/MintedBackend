@@ -353,7 +353,16 @@ export class OrdersService {
       }
     }
 
-    const lines = await this.loadCartLines(transaction, cartId);
+    let lines = await this.loadCartLines(transaction, cartId);
+    // Admin catalog updates acquire the same product locks before changing
+    // availability, price, category or variants. Sort to prevent crossed-cart
+    // cycles, then reread the cart so checkout uses the committed values.
+    const productIds = [...new Set(lines.map((line) => line.productId))].sort();
+    for (const productId of productIds) {
+      await transaction.$queryRaw`SELECT id FROM products WHERE id = ${productId}::uuid FOR UPDATE`;
+    }
+    if (productIds.length)
+      lines = await this.loadCartLines(transaction, cartId);
 
     if (lines.length === 0) {
       throw new BadRequestException('El carrito está vacío');

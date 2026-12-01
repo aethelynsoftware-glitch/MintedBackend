@@ -121,6 +121,9 @@ model Product {
   @@index([status, createdAt])
   @@index([status, price, id])
   @@index([price])
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "products_admin_name_trgm_idx")
+  @@index([sku(ops: raw("gin_trgm_ops"))], type: Gin, map: "products_admin_sku_trgm_idx")
+  @@index([createdAt(sort: Desc), id(sort: Desc)], map: "products_admin_created_id_idx")
   @@map("products")
 }
 

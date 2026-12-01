@@ -292,8 +292,9 @@ route uses `@OptionalAuth()` plus CSRF; guests need the cart cookie and a
 `shippingAddress.email`. Prices, lines, subtotal, shipping, discount and total
 are read and recalculated from PostgreSQL with `Prisma.Decimal`.
 
-Checkout runs in one transaction: it locks the cart row, validates active
-products and categories, allocates `ORD-YYYY-XXXX` through `order_counters`,
+Checkout runs in one transaction: it locks the cart row, then locks products
+in ascending ID order and rereads cart data before validating active products
+and categories. It allocates `ORD-YYYY-XXXX` through `order_counters`,
 deducts each variant with `UPDATE ... WHERE stock_quantity >= quantity`, and
 inserts the order plus immutable line snapshots. Lines are processed in
 `product_variant_id` order to avoid crossed-cart deadlocks. Any failed
@@ -579,3 +580,21 @@ this implementation does not automatically issue a refund. Operators must
 monitor and resolve these orders with Stripe. An external worker is still
 required for expiration, and the Stripe webhook secret must be protected from
 logs at the proxy and application layers.
+
+## Administración de catálogo e inventario
+
+Solo `ADMIN` puede usar `/api/v1/admin/products` y
+`/api/v1/admin/inventory/low-stock`; las mutaciones requieren CSRF vinculado a
+la sesión. El listado acepta `page`, `limit`, `status` y `search` (subcadena
+sin distinción de mayúsculas en nombre o SKU). Los índices trigram y de fecha
+respaldan las consultas; patrones de menos de tres caracteres pueden seguir
+requiriendo más trabajo en PostgreSQL. Las alertas listan todas las variantes
+con stock de 0 a 5, incluidas variantes de productos archivados o borradores.
+
+`POST /admin/products` crea el producto con sus variantes e imágenes en una
+transacción. `PUT /admin/products/:id` edita sus datos e imágenes, y `DELETE`
+archiva lógicamente. `POST /admin/products/:id/variants` añade una variante;
+`PUT /admin/products/:id/variants/:variantId` la edita y el subrecurso
+`/stock` permite fijar su stock. Los precios se envían como cadenas decimales
+con hasta dos decimales. El stock especificado es absoluto, por lo que el
+operador debe tomar en cuenta movimientos de inventario concurrentes.

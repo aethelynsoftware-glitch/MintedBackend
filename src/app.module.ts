@@ -10,10 +10,12 @@ import { AuthModule } from './auth/auth.module';
 import { ProductsModule } from './products/products.module';
 import { CartModule } from './cart/cart.module';
 import { PaymentsModule } from './payments/payments.module';
+import { AdminProductsModule } from './admin-products/admin-products.module';
 
 @Module({
   imports: [
     PrismaModule,
+    AdminProductsModule,
     PaymentsModule,
     OrdersModule,
     AuthModule,
