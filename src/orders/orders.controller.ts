@@ -7,6 +7,8 @@ import {
   HttpStatus,
   Param,
   Post,
+  Query,
+  UnauthorizedException,
   Req,
   Res,
 } from '@nestjs/common';
@@ -16,6 +18,7 @@ import { OptionalAuth } from '../auth/auth.decorators';
 import { CART_COOKIE_NAME } from '../cart/cart-cookie';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { OrderNumberParamDto } from './dto/order-number-param.dto';
+import { OrderHistoryQueryDto } from './dto/order-history-query.dto';
 import { normalizeGuestAccessHeader } from './guest-access';
 import { normalizeIdempotencyKey } from './idempotency';
 import { OrderRequestContext, OrdersService } from './orders.service';
@@ -40,6 +43,18 @@ export class OrdersController {
       dto,
       normalizeIdempotencyKey(idempotencyHeader),
     );
+  }
+
+  @Get('my-orders')
+  history(
+    @Query() query: OrderHistoryQueryDto,
+    @Req() request: AuthenticatedRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    this.setOrderHeaders(response);
+    if (!request.user)
+      throw new UnauthorizedException('Autenticación requerida');
+    return this.ordersService.getOrderHistory(request.user.id, query);
   }
 
   @Get(':orderNumber')

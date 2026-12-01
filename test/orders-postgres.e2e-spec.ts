@@ -1485,6 +1485,134 @@ describe('Orders (real PostgreSQL e2e)', () => {
     expect(await stockOf(variant.id)).toBe(4);
   });
 
+  it('lists only the authenticated customer orders with stable pagination and tracking', async () => {
+    const ownId = randomUUID();
+    const otherId = randomUUID();
+    const ownEmail = `${prefix}-history@example.test`;
+    const otherEmail = `${prefix}-history-other@example.test`;
+    const firstId = randomUUID();
+    const secondId = randomUUID();
+    const otherOrderId = randomUUID();
+    const numbers = ['ORD-2098-6001', 'ORD-2098-6002', 'ORD-2098-6003'];
+    try {
+      await pgClient.query(
+        `INSERT INTO users (id, email, password_hash, first_name, last_name, role, updated_at)
+        VALUES ($1,$2,$3,'History','Owner','CUSTOMER',now()), ($4,$5,$3,'History','Other','CUSTOMER',now())`,
+        [ownId, ownEmail, await hashPassword(password), otherId, otherEmail],
+      );
+      await pgClient.query(
+        `INSERT INTO orders (id, order_number, user_id, customer_name, customer_email, subtotal, shipping_cost, discount_amount, total, payment_status, fulfillment_status, shipping_address_snapshot, tracking_code, created_at, updated_at)
+        VALUES ($1,$2,$3,'Owner',$4,10,0,0,10,'PENDING','PENDING','{}','TRACK-OWNER',now() - interval '1 day',now()),
+               ($5,$6,$3,'Owner',$4,10,0,0,10,'PENDING','PENDING','{}',NULL,now(),now()),
+               ($7,$8,$9,'Other',$10,10,0,0,10,'PENDING','PENDING','{}','TRACK-OTHER',now(),now())`,
+        [
+          firstId,
+          numbers[0],
+          ownId,
+          ownEmail,
+          secondId,
+          numbers[1],
+          otherOrderId,
+          numbers[2],
+          otherId,
+          otherEmail,
+        ],
+      );
+      await pgClient.query(
+        `INSERT INTO order_items (id, order_id, product_variant_id, product_name, size, color, unit_price, quantity, total_price)
+         VALUES ($1, $2, $3, 'Historical item', 'M', 'Black', 10, 1, 10)`,
+        [randomUUID(), firstId, variants.expiration.id],
+      );
+      const anonymous = await request(app.getHttpServer()).get(
+        '/api/v1/orders/my-orders',
+      );
+      expectStatus(anonymous, 401);
+      const owner = await loginClient(ownEmail);
+      const first = await withClient(
+        owner,
+        owner.agent.get('/api/v1/orders/my-orders?page=1&limit=1'),
+      );
+      expectStatus(first, 200);
+      const firstBody = first.body as {
+        data: Array<{ id: string; trackingCode: string | null }>;
+        meta: {
+          page: number;
+          limit: number;
+          total: number;
+          totalPages: number;
+        };
+      };
+      expect(firstBody.meta).toEqual({
+        page: 1,
+        limit: 1,
+        total: 2,
+        totalPages: 2,
+      });
+      expect(firstBody.data.map((order) => order.id)).toEqual([secondId]);
+      expect(first.headers['cache-control']).toBe('private, no-store');
+      const second = await withClient(
+        owner,
+        owner.agent.get('/api/v1/orders/my-orders?page=2&limit=1'),
+      );
+      const secondBody = second.body as {
+        data: Array<{ id: string; trackingCode: string | null }>;
+      };
+      expect(secondBody.data).toMatchObject([
+        { id: firstId, trackingCode: 'TRACK-OWNER' },
+      ]);
+      const detail = await withClient(
+        owner,
+        owner.agent.get(`/api/v1/orders/${numbers[0]}`),
+      );
+      expectStatus(detail, 200);
+      expect(detail.body).toMatchObject({
+        trackingCode: 'TRACK-OWNER',
+        items: [
+          {
+            productName: 'Historical item',
+            unitPrice: '10.00',
+            totalPrice: '10.00',
+          },
+        ],
+      });
+      const empty = await withClient(
+        owner,
+        owner.agent.get('/api/v1/orders/my-orders?page=3&limit=1'),
+      );
+      expect(empty.body).toMatchObject({
+        data: [],
+        meta: { total: 2, totalPages: 2 },
+      });
+      expectStatus(
+        await withClient(
+          owner,
+          owner.agent.get(`/api/v1/orders/${numbers[2]}`),
+        ),
+        404,
+      );
+      expectStatus(
+        await withClient(
+          owner,
+          owner.agent.get('/api/v1/orders/my-orders?limit=101'),
+        ),
+        400,
+      );
+      expect(JSON.stringify([first.body, second.body])).not.toContain(
+        'TRACK-OTHER',
+      );
+      expect(JSON.stringify([first.body, second.body])).not.toContain(
+        'stripePaymentIntentId',
+      );
+    } finally {
+      await pgClient.query('DELETE FROM orders WHERE id = ANY($1::uuid[])', [
+        [firstId, secondId, otherOrderId],
+      ]);
+      await pgClient.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
+        [ownId, otherId],
+      ]);
+    }
+  });
+
   it('releases stock exactly once for an expired unpaid order', async () => {
     const client = await guestWithItem(variants.expiration.id, 2);
     const response = await postOrder(client);

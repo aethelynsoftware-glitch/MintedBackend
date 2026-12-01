@@ -29,6 +29,7 @@ import {
   userIdempotencyScope,
 } from './idempotency';
 import { formatOrderNumber, MAX_ORDER_SEQUENCE } from './order-number';
+import type { OrderHistoryQueryDto } from './dto/order-history-query.dto';
 
 export interface OrderRequestContext {
   userId?: string;
@@ -72,6 +73,7 @@ export interface OrderResponse {
   paymentStatus: string;
   paymentMethod: string | null;
   fulfillmentStatus: string;
+  trackingCode: string | null;
   shippingAddress: ShippingAddressSnapshot | { raw: string };
   notes: string | null;
   createdAt: string;
@@ -246,6 +248,27 @@ export class OrdersService {
     return {
       order: this.toOrderResponse(result.order, result.guestAccessToken),
       idempotencyReplayed: false,
+    };
+  }
+
+  async getOrderHistory(userId: string, query: OrderHistoryQueryDto) {
+    const { page, limit } = query;
+    const [orders, total] = await this.prisma.$transaction(
+      [
+        this.prisma.order.findMany({
+          where: { userId },
+          include: { items: true },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          skip: (page - 1) * limit,
+          take: limit,
+        }),
+        this.prisma.order.count({ where: { userId } }),
+      ],
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+    return {
+      data: orders.map((order) => this.toOrderResponse(order)),
+      meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
   }
 
@@ -581,6 +604,7 @@ export class OrdersService {
         ? API_PAYMENT_METHOD_BY_ENUM[order.paymentMethod]
         : null,
       fulfillmentStatus: order.fulfillmentStatus,
+      trackingCode: order.trackingCode,
       shippingAddress: parseShippingAddress(order.shippingAddressSnapshot),
       notes: order.notes,
       createdAt: order.createdAt.toISOString(),

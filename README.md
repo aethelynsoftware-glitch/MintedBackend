@@ -274,6 +274,16 @@ functional or partial index.
 
 ## Órdenes
 
+`GET /api/v1/orders/my-orders` requires an authenticated session and returns
+only the current user's orders. It accepts `page` (default 1, maximum 100000)
+and `limit` (default 20, maximum 100), ordered by creation time and ID
+descending. The response contains `data` and `meta` (`page`, `limit`, `total`,
+`totalPages`); both queries use a repeatable-read snapshot. History and order
+detail expose `trackingCode` and immutable item snapshots. Responses are
+private and non-cacheable. The existing `(user_id, created_at)` index supports
+filtering and chronological retrieval; large offsets may still be expensive.
+
+
 `POST /api/v1/orders` creates an order from the authenticated user's cart or
 from the guest cart referenced by `cart_session_id`. The client sends only the
 shipping address, payment method and optional notes: item ids, prices, totals,
