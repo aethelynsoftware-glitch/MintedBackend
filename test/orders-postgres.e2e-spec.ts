@@ -934,9 +934,17 @@ describe('Orders (real PostgreSQL e2e)', () => {
     const { missing, wrongToken, createdWithToken } = await (async () => {
       try {
         const otherGuest = await guestWithItem(variants.idempotent.id, 1);
+        // Both probes use a fresh client/IP so the rate-limit counters match
+        // and the whole header set can be compared literally.
+        const missingClient = await newClient();
+        const wrongTokenClient = await newClient();
         return {
-          missing: await getOrder(client, 'ORD-2999-0001'),
-          wrongToken: await getOrder(client, orderNumber, markerToken),
+          missing: await getOrder(missingClient, 'ORD-2999-0001'),
+          wrongToken: await getOrder(
+            wrongTokenClient,
+            orderNumber,
+            markerToken,
+          ),
           createdWithToken: await postOrder(otherGuest),
         };
       } finally {
@@ -962,9 +970,6 @@ describe('Orders (real PostgreSQL e2e)', () => {
       delete copy.connection;
       delete copy['keep-alive'];
       delete copy['transfer-encoding'];
-      // This counter moves on every request, so it is not part of the
-      // order-specific error contract.
-      delete copy['x-ratelimit-remaining'];
       return copy;
     };
     expect(stableHeaders(wrongToken.headers)).toEqual(
