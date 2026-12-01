@@ -524,4 +524,101 @@ describe('Admin catalog (real PostgreSQL e2e)', () => {
       await db.query('DELETE FROM orders WHERE id=$1', [orderId]);
     }
   });
+  it('calculates indexed dashboard aggregates for the chosen UTC cohort', async () => {
+    const admin = await login('admin');
+    const customer = await login('customer');
+    const userId = randomUUID();
+    const ids = Array.from({ length: 5 }, () => randomUUID());
+    const outsideIds = [randomUUID(), randomUUID()];
+    try {
+      await db.query(
+        `INSERT INTO users (id,email,password_hash,first_name,last_name,role,created_at,updated_at)
+        VALUES ($1,$2,'unused','Cohort','User','CUSTOMER','2025-03-01T12:00:00Z',now())`,
+        [userId, `${prefix}-analytics@example.test`],
+      );
+      await db.query(
+        `INSERT INTO orders (id,order_number,customer_name,customer_email,subtotal,shipping_cost,discount_amount,total,payment_status,fulfillment_status,shipping_address_snapshot,created_at,updated_at)
+        VALUES ($1,'ORD-2096-0001','A',$6,100,10,10,100,'PAID','PROCESSING','{}','2025-03-01T12:00:00Z',now()),
+          ($2,'ORD-2096-0002','B',$6,50,0,0,50,'REFUNDED','CANCELLED','{}','2025-03-01T13:00:00Z',now()),
+          ($3,'ORD-2096-0003','C',$6,20,0,0,20,'PENDING','PENDING','{}','2025-03-01T14:00:00Z',now()),
+          ($4,'ORD-2096-0004','D',$6,30,0,0,30,'PAID','PROCESSING','{}','2025-03-02T12:00:00Z',now()),
+          ($5,'ORD-2096-0005','E',$6,40,0,0,40,'REFUND_PENDING','CANCELLED','{}','2025-03-03T12:00:00Z',now())`,
+        [...ids, `${prefix}-analytics@example.test`],
+      );
+      await db.query(
+        `INSERT INTO orders (id,order_number,customer_name,customer_email,subtotal,shipping_cost,discount_amount,total,payment_status,fulfillment_status,shipping_address_snapshot,created_at,updated_at)
+        VALUES ($1,'ORD-2096-0006','Before',$3,9,0,0,9,'PAID','PROCESSING','{}','2025-02-28T23:59:59.999Z',now()),
+               ($2,'ORD-2096-0007','After',$3,9,0,0,9,'PAID','PROCESSING','{}','2025-03-05T00:00:00.000Z',now())`,
+        [...outsideIds, `${prefix}-analytics@example.test`],
+      );
+      await request(app.getHttpServer())
+        .get('/api/v1/admin/analytics/dashboard')
+        .expect(401);
+      await customer.agent.get('/api/v1/admin/analytics/dashboard').expect(403);
+      await admin.agent
+        .get('/api/v1/admin/analytics/dashboard')
+        .query({ from: '2025-02-30', to: '2025-03-04' })
+        .expect(400);
+      await admin.agent
+        .get('/api/v1/admin/analytics/dashboard')
+        .query({ from: '2025-03-01', to: '2025-03-04', group: 'month' })
+        .expect(400);
+      const res = await admin.agent
+        .get('/api/v1/admin/analytics/dashboard')
+        .query({ from: '2025-03-01', to: '2025-03-04', group: 'day' })
+        .expect(200);
+      expect(res.headers['cache-control']).toBe('private, no-store');
+      expect(res.body).toMatchObject({
+        metrics: {
+          totalOrders: 5,
+          salesOrders: 3,
+          grossRevenue: '230.00',
+          netRevenue: '170.00',
+          averageOrderValue: '56.67',
+          newCustomers: 1,
+        },
+        orderStatuses: {
+          PENDING: 1,
+          PROCESSING: 2,
+          SHIPPED: 0,
+          DELIVERED: 0,
+          CANCELLED: 2,
+        },
+        revenueSeries: [
+          { date: '2025-03-01', grossRevenue: '160.00', netRevenue: '100.00' },
+          { date: '2025-03-02', grossRevenue: '30.00', netRevenue: '30.00' },
+          { date: '2025-03-03', grossRevenue: '40.00', netRevenue: '40.00' },
+          { date: '2025-03-04', grossRevenue: '0.00', netRevenue: '0.00' },
+        ],
+      });
+      const weekly = await admin.agent
+        .get('/api/v1/admin/analytics/dashboard')
+        .query({ from: '2025-03-01', to: '2025-03-04', group: 'week' })
+        .expect(200);
+      expect(
+        (weekly.body as { revenueSeries: unknown[] }).revenueSeries,
+      ).toEqual([
+        { date: '2025-02-24', grossRevenue: '190.00', netRevenue: '130.00' },
+        { date: '2025-03-03', grossRevenue: '40.00', netRevenue: '40.00' },
+      ]);
+      const empty = await admin.agent
+        .get('/api/v1/admin/analytics/dashboard')
+        .query({ from: '2020-01-01', to: '2020-01-01' })
+        .expect(200);
+      expect(empty.body).toMatchObject({
+        metrics: {
+          totalOrders: 0,
+          salesOrders: 0,
+          grossRevenue: '0.00',
+          netRevenue: '0.00',
+          averageOrderValue: '0.00',
+        },
+      });
+    } finally {
+      await db.query('DELETE FROM orders WHERE id = ANY($1::uuid[])', [
+        [...ids, ...outsideIds],
+      ]);
+      await db.query('DELETE FROM users WHERE id=$1', [userId]);
+    }
+  });
 });

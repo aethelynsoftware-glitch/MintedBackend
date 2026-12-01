@@ -12,12 +12,14 @@ import { CartModule } from './cart/cart.module';
 import { PaymentsModule } from './payments/payments.module';
 import { AdminProductsModule } from './admin-products/admin-products.module';
 import { AdminOrdersModule } from './admin-orders/admin-orders.module';
+import { AdminAnalyticsModule } from './admin-analytics/admin-analytics.module';
 
 @Module({
   imports: [
     PrismaModule,
     AdminProductsModule,
     AdminOrdersModule,
+    AdminAnalyticsModule,
     PaymentsModule,
     OrdersModule,
     AuthModule,

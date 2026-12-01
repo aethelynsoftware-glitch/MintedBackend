@@ -76,6 +76,7 @@ model User {
   reviews       Review[]
   wishlists     Wishlist[]
 
+  @@index([role, createdAt])
   @@map("users")
 }
 

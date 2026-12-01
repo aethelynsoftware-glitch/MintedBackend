@@ -620,3 +620,28 @@ administrative refunds and reconcile known pending refund IDs. The worker uses
 the same order lock and Stripe idempotency key as the API. Monitor failures and
 manually reconcile attempts older than 23 hours without a saved Stripe refund
 ID; do not start a new refund blindly. The application starts no scheduler.
+
+## Dashboard administrativo
+
+`GET /api/v1/admin/analytics/dashboard` requiere `ADMIN` y no se almacena en
+caché. Admite `from` y `to` inclusivos (`YYYY-MM-DD`, ambos juntos, máximo 366
+días) y `group=day|week`; por defecto usa el mes UTC hasta el día actual y
+agrupación diaria. Las semanas comienzan el lunes UTC; una semana parcial se
+etiqueta con la fecha de su lunes. Los intervalos SQL son `[from, to + 1 día)`.
+
+Las métricas usan una cohorte de órdenes por `created_at`, y el estado actual
+de cada orden al consultar. `grossRevenue` suma subtotal más envío antes de
+descuentos de órdenes `PAID`, `REFUND_PENDING` y `REFUNDED`. `netRevenue` suma
+el total posterior a descuentos de `PAID` y `REFUND_PENDING`, excluyendo
+`REFUNDED`; `averageOrderValue` divide ese neto entre esas órdenes y redondea a
+dos decimales. Los pagos pendientes de reembolso cuentan como no reembolsados
+hasta que se confirmen. No se modelan reembolsos parciales ni fechas contables
+de cobro/reembolso: estas métricas no son un libro contable histórico. Moneda:
+USD, acorde con el flujo de pagos actual.
+
+La respuesta incluye órdenes por estado, serie con periodos vacíos en cero,
+clientes `CUSTOMER` creados en el periodo, variantes con stock ≤ 5 y cinco
+órdenes recientes. Las consultas comparten una instantánea `REPEATABLE READ`;
+`newCustomers` es un conteo de cuentas, no compradores únicos. La alerta de
+stock es actual y no está restringida por el periodo. El índice de órdenes por
+fecha y el índice de clientes por rol/fecha respaldan los filtros del periodo.
