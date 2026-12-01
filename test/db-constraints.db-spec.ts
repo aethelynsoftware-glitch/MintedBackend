@@ -128,6 +128,24 @@ describe('PostgreSQL CHECK constraints', () => {
     );
   });
 
+  it('rejects a half-populated idempotency key pair', async () => {
+    await expectCheckViolation(
+      `UPDATE orders
+       SET idempotency_key = 'half-key-123'
+       WHERE id = $1`,
+      [orderId],
+    );
+  });
+
+  it('rejects guest access hashes that are not lowercase SHA-256 hex', async () => {
+    await expectCheckViolation(
+      `UPDATE orders
+       SET guest_access_token_hash = 'not-a-valid-hash'
+       WHERE id = $1`,
+      [orderId],
+    );
+  });
+
   it('rejects order item totals that do not match quantity times unit price', async () => {
     await expectCheckViolation(
       `INSERT INTO order_items

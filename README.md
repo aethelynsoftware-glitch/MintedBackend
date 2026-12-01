@@ -108,9 +108,8 @@ admin mutation routes yet.
 
 The following backend concerns are intentionally deferred: generic registration
 responses after email delivery is implemented; revoking all sessions after a
-password change; persisted size `sort_order`; a `REFUND_PENDING` order/payment
-state for asynchronous gateway refunds; and
-deterministic ordering when locking variant rows during checkout.
+password change; persisted size `sort_order`; and a `REFUND_PENDING`
+order/payment state for asynchronous gateway refunds.
 
 ## Catálogo público
 
@@ -272,6 +271,51 @@ Migrations `20261129060000_cart_expires_at_index` and
 `20261129070000_cart_owner_check` add `carts(expires_at)` for opportunistic
 purge and the mutually exclusive owner CHECK, without deleting any existing
 functional or partial index.
+
+## Órdenes
+
+`POST /api/v1/orders` creates an order from the authenticated user's cart or
+from the guest cart referenced by `cart_session_id`. The client sends only the
+shipping address, payment method and optional notes: item ids, prices, totals,
+`userId`, payment status and stock are never accepted from the request. The
+route uses `@OptionalAuth()` plus CSRF; guests need the cart cookie and a
+`shippingAddress.email`. Prices, lines, subtotal, shipping, discount and total
+are read and recalculated from PostgreSQL with `Prisma.Decimal`.
+
+Checkout runs in one transaction: it locks the cart row, validates active
+products and categories, allocates `ORD-YYYY-XXXX` through `order_counters`,
+deducts each variant with `UPDATE ... WHERE stock_quantity >= quantity`, and
+inserts the order plus immutable line snapshots. Lines are processed in
+`product_variant_id` order to avoid crossed-cart deadlocks. Any failed
+deduction rolls back the counter and all earlier deductions and returns
+`400 Stock insuficiente`. Successful orders start at `PENDING/PENDING` and
+record `stock_deducted_at`; the cart lines are deleted in the same transaction.
+
+`Idempotency-Key` is optional, accepts 8–128 characters from
+`[A-Za-z0-9._:-]`, and is scoped as `user:<uuid>` or
+`guest:<sha256(cart cookie)>`. A replay returns the original order with
+`idempotencyReplayed: true`, including when two retries run concurrently. The
+email confirmation is queued in `mail_outbox` after the transaction commits;
+an outbox failure is logged and never rolls back or fails an order. A future
+worker will deliver those rows with the configured provider.
+
+Guests receive a one-time 256-bit `guestAccessToken` in the creation response.
+Only its SHA-256 hash is stored (`guest_access_token_hash`); subsequent reads
+use `GET /api/v1/orders/:orderNumber` with `X-Order-Access-Token`. Missing,
+wrong or cross-user tokens return an identical 404, and both order routes send
+`Cache-Control: private, no-store` with `Vary: Cookie, X-Order-Access-Token`.
+
+`OrderExpirationService.releaseExpiredOrder(orderId)` is the guarded release
+path for unpaid orders older than `ORDER_PAYMENT_TIMEOUT_MINUTES` (30 by
+default). Its conditional `UPDATE` flips `stock_released_at` only once while
+the order is still `PENDING/PENDING`, then restores stock in the same
+transaction; repeated calls return `false` without double-restoring stock.
+No scheduler is wired yet, so the deployment worker must invoke it.
+
+Migrations `20261201130000_orders_atomic_creation` and
+`20261201131000_orders_idempotency_invariants` add idempotency, guest access,
+notes and the mail outbox, plus CHECKs for the idempotency pair and the
+lowercase SHA-256 guest hash format.
 
 ## Despliegue y cookies
 

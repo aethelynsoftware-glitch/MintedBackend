@@ -178,20 +178,41 @@ model Order {
   fulfillmentStatus       FulfillmentStatus @default(PENDING) @map("fulfillment_status")
   shippingAddressSnapshot String            @map("shipping_address_snapshot") @db.Text
   trackingCode            String?           @map("tracking_code") @db.VarChar(128)
+  notes                   String?           @db.Text
   stockDeductedAt         DateTime?         @map("stock_deducted_at") @db.Timestamptz(3)
   stockReleasedAt         DateTime?         @map("stock_released_at") @db.Timestamptz(3)
+  guestAccessTokenHash    String?           @unique @map("guest_access_token_hash") @db.Char(64)
+  idempotencyScope        String?           @map("idempotency_scope") @db.VarChar(160)
+  idempotencyKey          String?           @map("idempotency_key") @db.VarChar(128)
   createdAt               DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt               DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   user          User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
   items         OrderItem[]
   paymentEvents PaymentEvent[]
+  mailOutbox    MailOutbox[]
 
+  @@unique([idempotencyScope, idempotencyKey])
   @@index([userId, createdAt])
   @@index([fulfillmentStatus, createdAt])
   @@index([paymentStatus])
   @@index([customerEmail])
   @@map("orders")
+}
+
+model MailOutbox {
+  id          String    @id @default(uuid()) @db.Uuid
+  orderId     String    @map("order_id") @db.Uuid
+  template    String    @db.VarChar(80)
+  payload     Json      @db.JsonB
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  processedAt DateTime? @map("processed_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([processedAt, createdAt])
+  @@index([orderId])
+  @@map("mail_outbox")
 }
 
 model OrderItem {

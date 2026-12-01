@@ -35,6 +35,12 @@ const environmentSchema = z
       .min(1)
       .max(3600)
       .default(60),
+    ORDER_PAYMENT_TIMEOUT_MINUTES: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(10_080)
+      .default(30),
     // En producción no hay valor por defecto: detrás de Cloudflare -> Traefik -> API
     // debe ser 2. Un valor incorrecto hace que throttler/login/cart grouping fallen.
     TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).optional(),

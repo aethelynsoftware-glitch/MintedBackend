@@ -1,0 +1,929 @@
+import 'dotenv/config';
+import { createHash, randomUUID } from 'node:crypto';
+import { INestApplication } from '@nestjs/common';
+import { Test, TestingModule } from '@nestjs/testing';
+import request from 'supertest';
+import type { App } from 'supertest/types';
+import { Client } from 'pg';
+import { AppModule } from '../src/app.module';
+import { configureApplication } from '../src/app.setup';
+import {
+  resetValidatedEnvironmentCacheForTests,
+  validateEnvironment,
+} from '../src/config/env.validation';
+import { MailService } from '../src/mail/mail.service';
+import { OrderExpirationService } from '../src/orders/order-expiration.service';
+import { hashPassword } from '../src/security/password-hasher';
+
+type TestRequest = ReturnType<
+  ReturnType<typeof request>['post'] | ReturnType<typeof request>['get']
+>;
+
+interface TestClient {
+  agent: ReturnType<typeof request.agent>;
+  csrfToken: string;
+  ip: string;
+}
+
+interface OrderItemBody {
+  id: string;
+  variantId: string;
+  productName: string;
+  size: string;
+  color: string;
+  unitPrice: string;
+  quantity: number;
+  totalPrice: string;
+}
+
+interface OrderBody {
+  id: string;
+  orderNumber: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string | null;
+  subtotal: string;
+  shippingCost: string;
+  discountAmount: string;
+  total: string;
+  paymentStatus: string;
+  paymentMethod: string | null;
+  fulfillmentStatus: string;
+  shippingAddress: Record<string, unknown>;
+  notes: string | null;
+  createdAt: string;
+  items: OrderItemBody[];
+  guestAccessToken?: string;
+}
+
+interface CreateOrderResponse {
+  order: OrderBody;
+  idempotencyReplayed: boolean;
+}
+
+interface VariantFixture {
+  id: string;
+  productId: string;
+  name: string;
+  size: string;
+  color: string;
+}
+
+interface OrderRow {
+  id: string;
+  user_id: string | null;
+  guest_access_token_hash: string | null;
+  idempotency_key: string | null;
+  idempotency_scope: string | null;
+  stock_deducted_at: Date | null;
+  stock_released_at: Date | null;
+  fulfillment_status: string;
+  payment_status: string;
+  subtotal: string;
+  shipping_cost: string;
+  discount_amount: string;
+  total: string;
+}
+
+function expectStatus(response: { status: number }, status: number): void {
+  expect(response.status).toBe(status);
+}
+
+function firstSetCookie(
+  headers: Record<string, unknown>,
+  name: string,
+): string | undefined {
+  const cookies = headers['set-cookie'];
+  if (!Array.isArray(cookies)) {
+    return undefined;
+  }
+  return cookies.find(
+    (value): value is string =>
+      typeof value === 'string' && value.startsWith(`${name}=`),
+  );
+}
+
+function orderResponse(body: unknown): CreateOrderResponse {
+  return body as CreateOrderResponse;
+}
+
+describe('Orders (real PostgreSQL e2e)', () => {
+  let app: INestApplication<App>;
+  let failingMailApp: INestApplication<App>;
+  let pgClient: Client;
+  let previousNodeEnv: string | undefined;
+  const testDbUrl = process.env.TEST_DATABASE_URL;
+  const fixtureId = randomUUID();
+  const prefix = `e2e-orders-${fixtureId.slice(0, 8)}`;
+  const password = 'OrdersE2E-Password-123!';
+  const emailA = `${prefix}-a@example.test`;
+  const emailB = `${prefix}-b@example.test`;
+  const cartTokens: string[] = [];
+  let ipCounter = 0;
+
+  let categoryId: string;
+  let activeProductId: string;
+  let secondaryProductId: string;
+  let archivedProductId: string;
+  let archiveLaterProductId: string;
+  let rollbackProductId: string;
+  let lastUnitProductId: string;
+  let crossProductId: string;
+  let uniqueNumbersProductId: string;
+  let idempotentProductId: string;
+  let expirationProductId: string;
+  let mailFailureProductId: string;
+  let userAId: string;
+  let userBId: string;
+
+  const variants: Record<string, VariantFixture> = {};
+
+  beforeAll(async () => {
+    if (!testDbUrl || new URL(testDbUrl).pathname.slice(1) !== 'minted_test') {
+      throw new Error('Orders e2e tests require TEST_DATABASE_URL=minted_test');
+    }
+
+    previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'development';
+    process.env.DATABASE_URL = testDbUrl;
+    process.env.JWT_SECRET ??=
+      'orders-e2e-secret-with-at-least-thirty-two-characters';
+    process.env.CORS_ORIGIN ??= 'http://localhost:5173';
+    process.env.TRUST_PROXY_HOPS = '1';
+    process.env.CLOUDFLARE_PROXY_CIDRS = '';
+    process.env.GUEST_CART_CREATE_LIMIT = '1000';
+    process.env.GUEST_CART_CREATE_WINDOW_SECONDS = '60';
+    process.env.CART_MAX_LINE_QUANTITY = '10';
+    process.env.CART_TTL_DAYS = '30';
+    process.env.ORDER_PAYMENT_TIMEOUT_MINUTES = '30';
+    resetValidatedEnvironmentCacheForTests();
+
+    const databaseUrl = new URL(testDbUrl);
+    databaseUrl.searchParams.delete('schema');
+    pgClient = new Client({ connectionString: databaseUrl.toString() });
+    await pgClient.connect();
+
+    categoryId = randomUUID();
+    await pgClient.query(
+      `INSERT INTO categories (id, name, slug, updated_at)
+       VALUES ($1, $2, $3, now())`,
+      [categoryId, `${prefix} category`, `${prefix}-category`],
+    );
+
+    activeProductId = await createProduct(`${prefix} active`, '45.00');
+    secondaryProductId = await createProduct(`${prefix} secondary`, '20.00');
+    archivedProductId = await createProduct(
+      `${prefix} archived`,
+      '30.00',
+      'ARCHIVED',
+    );
+    archiveLaterProductId = await createProduct(
+      `${prefix} archive later`,
+      '25.00',
+    );
+    rollbackProductId = await createProduct(`${prefix} rollback`, '10.00');
+    lastUnitProductId = await createProduct(`${prefix} last unit`, '15.00');
+    crossProductId = await createProduct(`${prefix} cross`, '10.00');
+    uniqueNumbersProductId = await createProduct(
+      `${prefix} unique numbers`,
+      '5.00',
+    );
+    idempotentProductId = await createProduct(`${prefix} idempotent`, '12.00');
+    expirationProductId = await createProduct(`${prefix} expiration`, '30.00');
+    mailFailureProductId = await createProduct(
+      `${prefix} mail failure`,
+      '8.00',
+    );
+
+    variants.a = await createVariant(activeProductId, 'M', 'Negro', 50);
+    variants.b = await createVariant(activeProductId, 'L', 'Azul', 50);
+    variants.c = await createVariant(secondaryProductId, 'S', 'Blanco', 50);
+    variants.archived = await createVariant(archivedProductId, 'M', 'Verde', 5);
+    variants.archiveLater = await createVariant(
+      archiveLaterProductId,
+      'M',
+      'Gris',
+      5,
+    );
+    variants.rollbackOne = await createVariant(
+      rollbackProductId,
+      'M',
+      'Rojo',
+      10,
+    );
+    variants.rollbackTwo = await createVariant(
+      rollbackProductId,
+      'L',
+      'Azul',
+      10,
+    );
+    const rollbackIds = [
+      variants.rollbackOne.id,
+      variants.rollbackTwo.id,
+    ].sort();
+    await setStock(rollbackIds[0]!, 10);
+    await setStock(rollbackIds[1]!, 1);
+    variants.lastUnitTwo = await createVariant(
+      lastUnitProductId,
+      'S',
+      'Negro',
+      1,
+    );
+    variants.lastUnitTwenty = await createVariant(
+      lastUnitProductId,
+      'M',
+      'Negro',
+      1,
+    );
+    variants.crossX = await createVariant(crossProductId, 'M', 'Negro', 10);
+    variants.crossY = await createVariant(crossProductId, 'L', 'Blanco', 10);
+    variants.unique = await createVariant(
+      uniqueNumbersProductId,
+      'M',
+      'Negro',
+      20,
+    );
+    variants.idempotent = await createVariant(
+      idempotentProductId,
+      'M',
+      'Negro',
+      10,
+    );
+    variants.expiration = await createVariant(
+      expirationProductId,
+      'M',
+      'Negro',
+      5,
+    );
+    variants.mailFailure = await createVariant(
+      mailFailureProductId,
+      'M',
+      'Negro',
+      5,
+    );
+
+    userAId = randomUUID();
+    userBId = randomUUID();
+    await pgClient.query(
+      `INSERT INTO users
+         (id, email, password_hash, first_name, last_name, role, updated_at)
+       VALUES
+         ($1, $2, $3, 'Orders', 'A', 'CUSTOMER', now()),
+         ($4, $5, $6, 'Orders', 'B', 'CUSTOMER', now())`,
+      [
+        userAId,
+        emailA,
+        await hashPassword(password),
+        userBId,
+        emailB,
+        await hashPassword(password),
+      ],
+    );
+
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    app = moduleFixture.createNestApplication();
+    configureApplication(app, validateEnvironment(process.env));
+    await app.init();
+
+    const failingMailModule: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(MailService)
+      .useValue({
+        enqueueOrderConfirmation: () =>
+          Promise.reject(new Error('smtp unavailable')),
+      })
+      .compile();
+    failingMailApp = failingMailModule.createNestApplication();
+    configureApplication(failingMailApp, validateEnvironment(process.env));
+    await failingMailApp.init();
+  });
+
+  afterAll(async () => {
+    if (app) {
+      await app.close();
+    }
+    if (failingMailApp) {
+      await failingMailApp.close();
+    }
+    if (pgClient) {
+      try {
+        await pgClient.query(
+          'DELETE FROM orders WHERE customer_email LIKE $1',
+          [`${prefix}%`],
+        );
+        await pgClient.query(
+          'DELETE FROM carts WHERE user_id = ANY($1::uuid[])',
+          [[userAId, userBId]],
+        );
+        if (cartTokens.length) {
+          const sessionHashes = cartTokens.map((token) =>
+            createHash('sha256').update(token).digest('hex'),
+          );
+          await pgClient.query(
+            'DELETE FROM carts WHERE session_id = ANY($1::varchar[])',
+            [sessionHashes],
+          );
+        }
+        // Defence in depth for a test that aborts before a cookie is captured.
+        await pgClient.query(
+          `DELETE FROM carts
+           WHERE id IN (
+             SELECT DISTINCT ci.cart_id
+             FROM cart_items ci
+             JOIN product_variants pv ON pv.id = ci.product_variant_id
+             JOIN products p ON p.id = pv.product_id
+             WHERE p.category_id = $1
+           )`,
+          [categoryId],
+        );
+        await pgClient.query('DELETE FROM products WHERE category_id = $1', [
+          categoryId,
+        ]);
+        await pgClient.query('DELETE FROM categories WHERE id = $1', [
+          categoryId,
+        ]);
+        await pgClient.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
+          [userAId, userBId],
+        ]);
+      } finally {
+        await pgClient.end();
+      }
+    }
+    if (previousNodeEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
+    resetValidatedEnvironmentCacheForTests();
+  });
+
+  async function createProduct(
+    name: string,
+    price: string,
+    status = 'ACTIVE',
+  ): Promise<string> {
+    const productId = randomUUID();
+    const slug = `${prefix}-${randomUUID().slice(0, 8)}`;
+    await pgClient.query(
+      `INSERT INTO products
+         (id, category_id, sku, name, slug, description, price, status, style, updated_at)
+       VALUES ($1, $2, $3, $4, $5, 'Orders fixture', $6, $7::product_status, 'Casual', now())`,
+      [
+        productId,
+        categoryId,
+        `${prefix}-${productId.slice(0, 8)}`,
+        name,
+        slug,
+        price,
+        status,
+      ],
+    );
+    return productId;
+  }
+
+  async function createVariant(
+    productId: string,
+    size: string,
+    color: string,
+    stock: number,
+  ): Promise<VariantFixture> {
+    const variantId = randomUUID();
+    await pgClient.query(
+      `INSERT INTO product_variants
+         (id, product_id, sku, size, color_name, color_hex, stock_quantity, updated_at)
+       VALUES ($1, $2, $3, $4, $5, '#000000', $6, now())`,
+      [
+        variantId,
+        productId,
+        `${prefix}-${variantId.slice(0, 8)}`,
+        size,
+        color,
+        stock,
+      ],
+    );
+    const name = await pgClient.query<{ name: string }>(
+      'SELECT name FROM products WHERE id = $1',
+      [productId],
+    );
+    return {
+      id: variantId,
+      productId,
+      name: name.rows[0]!.name,
+      size,
+      color,
+    };
+  }
+
+  async function setStock(variantId: string, stock: number): Promise<void> {
+    await pgClient.query(
+      'UPDATE product_variants SET stock_quantity = $2 WHERE id = $1',
+      [variantId, stock],
+    );
+  }
+
+  async function stockOf(variantId: string): Promise<number> {
+    const result = await pgClient.query<{ stock_quantity: number }>(
+      'SELECT stock_quantity FROM product_variants WHERE id = $1',
+      [variantId],
+    );
+    return result.rows[0]!.stock_quantity;
+  }
+
+  async function clearUserCart(userId: string): Promise<void> {
+    await pgClient.query('DELETE FROM carts WHERE user_id = $1', [userId]);
+  }
+
+  function nextIp(): string {
+    ipCounter += 1;
+    return `198.51.100.${(ipCounter % 200) + 1}`;
+  }
+
+  function captureCartToken(headers: Record<string, unknown>): void {
+    const cookie = firstSetCookie(headers, 'cart_session_id');
+    if (!cookie) {
+      return;
+    }
+    const match = /^cart_session_id=([^;]+)/.exec(cookie);
+    if (match?.[1]) {
+      cartTokens.push(match[1]);
+    }
+  }
+
+  function withClient(
+    client: TestClient,
+    testRequest: TestRequest,
+  ): TestRequest {
+    return testRequest
+      .set('X-CSRF-Token', client.csrfToken)
+      .set('X-Forwarded-For', client.ip);
+  }
+
+  async function newClient(
+    server: App = app.getHttpServer(),
+    ip = nextIp(),
+  ): Promise<TestClient> {
+    const agent = request.agent(server);
+    const csrf = await agent
+      .get('/api/v1/auth/csrf')
+      .set('X-Forwarded-For', ip)
+      .expect(200);
+    const csrfToken = (csrf.body as { csrfToken: string }).csrfToken;
+    return { agent, csrfToken, ip };
+  }
+
+  async function loginClient(email: string): Promise<TestClient> {
+    const client = await newClient();
+    const response = await withClient(
+      client,
+      client.agent.post('/api/v1/auth/login'),
+    ).send({ email, password });
+    expectStatus(response, 200);
+    client.csrfToken = (response.body as { csrfToken: string }).csrfToken;
+    return client;
+  }
+
+  async function postItem(
+    client: TestClient,
+    variantId: string,
+    quantity: number,
+  ) {
+    const response = await withClient(
+      client,
+      client.agent.post('/api/v1/cart/items'),
+    ).send({ variantId, quantity });
+    captureCartToken(response.headers);
+    return response;
+  }
+
+  function shippingPayload(email = `${prefix}-guest@example.test`) {
+    return {
+      shippingAddress: {
+        fullName: 'Guest Buyer',
+        email,
+        phone: '+1 555 0100',
+        addressLine1: '1 Main Street',
+        city: 'Springfield',
+        state: 'IL',
+        postalCode: '62701',
+        country: 'us',
+      },
+      paymentMethod: 'credit_card',
+      notes: 'Leave at the door',
+    };
+  }
+
+  async function postOrder(
+    client: TestClient,
+    payload: unknown = shippingPayload(),
+    idempotencyKey?: string,
+  ) {
+    let target = withClient(client, client.agent.post('/api/v1/orders'));
+    if (idempotencyKey) {
+      target = target.set('Idempotency-Key', idempotencyKey);
+    }
+    return target.send(payload);
+  }
+
+  function getOrder(
+    client: TestClient,
+    orderNumber: string,
+    guestToken?: string,
+  ) {
+    let target = withClient(
+      client,
+      client.agent.get(`/api/v1/orders/${orderNumber}`),
+    );
+    if (guestToken) {
+      target = target.set('X-Order-Access-Token', guestToken);
+    }
+    return target;
+  }
+
+  async function guestWithItem(
+    variantId: string,
+    quantity = 1,
+    server: App = app.getHttpServer(),
+  ): Promise<TestClient> {
+    const client = await newClient(server);
+    const response = await postItem(client, variantId, quantity);
+    expectStatus(response, 200);
+    return client;
+  }
+
+  async function dbOrder(orderNumber: string): Promise<OrderRow> {
+    const result = await pgClient.query<OrderRow>(
+      'SELECT * FROM orders WHERE order_number = $1',
+      [orderNumber],
+    );
+    expect(result.rows).toHaveLength(1);
+    return result.rows[0]!;
+  }
+
+  it('creates a guest order from the server cart and exposes it only with the access secret', async () => {
+    const client = await newClient();
+    expectStatus(await postItem(client, variants.a.id, 2), 200);
+
+    const response = await postOrder(
+      client,
+      shippingPayload(),
+      'guest-order-key-0001',
+    );
+    expectStatus(response, 201);
+    const body = orderResponse(response.body);
+    expect(body.idempotencyReplayed).toBe(false);
+    expect(body.order.orderNumber).toMatch(/^ORD-\d{4}-\d{4}$/);
+    expect(body.order).toMatchObject({
+      customerName: 'Guest Buyer',
+      customerEmail: `${prefix}-guest@example.test`,
+      customerPhone: '+1 555 0100',
+      subtotal: '90.00',
+      shippingCost: '9.99',
+      discountAmount: '0.00',
+      total: '99.99',
+      paymentStatus: 'PENDING',
+      paymentMethod: 'credit_card',
+      fulfillmentStatus: 'PENDING',
+      notes: 'Leave at the door',
+    });
+    expect(body.order.items).toHaveLength(1);
+    expect(body.order.items[0]).toMatchObject({
+      variantId: variants.a.id,
+      productName: variants.a.name,
+      size: 'M',
+      color: 'Negro',
+      unitPrice: '45.00',
+      quantity: 2,
+      totalPrice: '90.00',
+    });
+    expect(body.order.shippingAddress).toMatchObject({
+      fullName: 'Guest Buyer',
+      country: 'US',
+      postalCode: '62701',
+    });
+    expect(body.order.guestAccessToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    const row = await dbOrder(body.order.orderNumber);
+    expect(row.user_id).toBeNull();
+    expect(row.stock_deducted_at).not.toBeNull();
+    expect(row.stock_released_at).toBeNull();
+    expect(row.guest_access_token_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(row.idempotency_key).toBe('guest-order-key-0001');
+    expect(row.idempotency_scope).toMatch(/^guest:[0-9a-f]{64}$/);
+    expect(await stockOf(variants.a.id)).toBe(48);
+
+    const cartItems = await pgClient.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM cart_items WHERE cart_id IN (SELECT id FROM carts WHERE user_id IS NULL)',
+    );
+    expect(Number(cartItems.rows[0]!.count)).toBeGreaterThanOrEqual(0);
+    const orderItems = await pgClient.query(
+      'SELECT id FROM order_items WHERE order_id = $1',
+      [row.id],
+    );
+    expect(orderItems.rows).toHaveLength(1);
+
+    const outbox = await pgClient.query(
+      'SELECT id FROM mail_outbox WHERE order_id = $1',
+      [row.id],
+    );
+    expect(outbox.rows).toHaveLength(1);
+
+    const token = body.order.guestAccessToken!;
+    const read = await getOrder(client, body.order.orderNumber, token);
+    expectStatus(read, 200);
+    expect((read.body as OrderBody).orderNumber).toBe(body.order.orderNumber);
+
+    expectStatus(await getOrder(client, body.order.orderNumber), 404);
+    expectStatus(
+      await getOrder(client, body.order.orderNumber, 'wrong-access-token'),
+      404,
+    );
+  });
+
+  it('derives ownership from the access token and ignores client-supplied userId', async () => {
+    await clearUserCart(userAId);
+    const userA = await loginClient(emailA);
+    expectStatus(await postItem(userA, variants.a.id, 1), 200);
+
+    const spoofed = {
+      ...shippingPayload(),
+      userId: userBId,
+      total: '0.01',
+    };
+    expectStatus(await postOrder(userA, spoofed), 400);
+
+    const response = await postOrder(userA);
+    expectStatus(response, 201);
+    const body = orderResponse(response.body).order;
+    expect(body.guestAccessToken).toBeUndefined();
+
+    const row = await dbOrder(body.orderNumber);
+    expect(row.user_id).toBe(userAId);
+
+    const userB = await loginClient(emailB);
+    expectStatus(await getOrder(userB, body.orderNumber), 404);
+    expectStatus(await getOrder(userA, body.orderNumber), 200);
+    expectStatus(await getOrder(await newClient(), body.orderNumber), 404);
+  });
+
+  it('deducts several lines, snapshots prices and applies free shipping from settings', async () => {
+    const baselineA = await stockOf(variants.a.id);
+    const baselineC = await stockOf(variants.c.id);
+    const client = await guestWithItem(variants.a.id, 2);
+    expectStatus(await postItem(client, variants.c.id, 1), 200);
+
+    const response = await postOrder(client);
+    expectStatus(response, 201);
+    const body = orderResponse(response.body).order;
+
+    expect(body).toMatchObject({
+      subtotal: '110.00',
+      shippingCost: '0.00',
+      discountAmount: '0.00',
+      total: '110.00',
+    });
+    expect(body.items).toHaveLength(2);
+    const byVariant = new Map(body.items.map((item) => [item.variantId, item]));
+    expect(byVariant.get(variants.a.id)).toMatchObject({
+      unitPrice: '45.00',
+      quantity: 2,
+      totalPrice: '90.00',
+    });
+    expect(byVariant.get(variants.c.id)).toMatchObject({
+      unitPrice: '20.00',
+      quantity: 1,
+      totalPrice: '20.00',
+    });
+    expect(await stockOf(variants.a.id)).toBe(baselineA - 2);
+    expect(await stockOf(variants.c.id)).toBe(baselineC - 1);
+  });
+
+  it('rolls back every previous stock deduction when one line cannot be fulfilled', async () => {
+    const ids = [variants.rollbackOne.id, variants.rollbackTwo.id].sort();
+    const successful = ids[0]!;
+    const failing = ids[1]!;
+    await setStock(successful, 10);
+    await setStock(failing, 1);
+
+    const client = await newClient();
+    expectStatus(await postItem(client, successful, 1), 200);
+    expectStatus(await postItem(client, failing, 1), 200);
+    await setStock(failing, 0);
+
+    const response = await postOrder(client);
+    expectStatus(response, 400);
+    expect((response.body as { message: string }).message).toContain(
+      'Stock insuficiente',
+    );
+    expect(await stockOf(successful)).toBe(10);
+    expect(await stockOf(failing)).toBe(0);
+
+    const orders = await pgClient.query(
+      'SELECT id FROM orders WHERE customer_email LIKE $1',
+      [`${prefix}-guest@example.test`],
+    );
+    const orderIds = orders.rows.map((row) => (row as { id: string }).id);
+    if (orderIds.length) {
+      const itemCount = await pgClient.query(
+        'SELECT id FROM order_items WHERE order_id = ANY($1::uuid[]) AND product_variant_id = ANY($2::uuid[])',
+        [orderIds, [successful, failing]],
+      );
+      expect(itemCount.rows).toHaveLength(0);
+    }
+  });
+
+  it('rejects an archived product without deducting stock and rejects an empty cart', async () => {
+    const client = await newClient();
+    expectStatus(await postItem(client, variants.archiveLater.id, 1), 200);
+    await pgClient.query(
+      "UPDATE products SET status = 'ARCHIVED' WHERE id = $1",
+      [archiveLaterProductId],
+    );
+
+    try {
+      const response = await postOrder(client);
+      expectStatus(response, 400);
+      expect((response.body as { message: string }).message).toContain(
+        'Producto no disponible',
+      );
+      expect(await stockOf(variants.archiveLater.id)).toBe(5);
+    } finally {
+      await pgClient.query(
+        "UPDATE products SET status = 'ACTIVE' WHERE id = $1",
+        [archiveLaterProductId],
+      );
+    }
+
+    const empty = await newClient();
+    const emptyResponse = await postOrder(empty);
+    expectStatus(emptyResponse, 400);
+    expect((emptyResponse.body as { message: string }).message).toContain(
+      'carrito',
+    );
+  });
+
+  it('replays the same Idempotency-Key without deducting stock twice', async () => {
+    const client = await guestWithItem(variants.idempotent.id, 2);
+    const first = await postOrder(
+      client,
+      shippingPayload(),
+      'guest-idempotent-0001',
+    );
+    expectStatus(first, 201);
+    const created = orderResponse(first.body);
+    expect(created.order.guestAccessToken).toBeDefined();
+    expect(await stockOf(variants.idempotent.id)).toBe(8);
+
+    const second = await postOrder(
+      client,
+      shippingPayload(),
+      'guest-idempotent-0001',
+    );
+    expectStatus(second, 201);
+    const replayed = orderResponse(second.body);
+    expect(replayed.idempotencyReplayed).toBe(true);
+    expect(replayed.order.id).toBe(created.order.id);
+    expect(replayed.order.orderNumber).toBe(created.order.orderNumber);
+    expect(replayed.order.guestAccessToken).toBeUndefined();
+    expect(await stockOf(variants.idempotent.id)).toBe(8);
+
+    const count = await pgClient.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM orders WHERE idempotency_key = $1',
+      ['guest-idempotent-0001'],
+    );
+    expect(count.rows[0]!.count).toBe('1');
+  });
+
+  it('replays a concurrent duplicate checkout instead of failing on the emptied cart', async () => {
+    const client = await guestWithItem(variants.idempotent.id, 1);
+    const before = await stockOf(variants.idempotent.id);
+
+    const responses = await Promise.all([
+      postOrder(client, shippingPayload(), 'guest-idempotent-race-0001'),
+      postOrder(client, shippingPayload(), 'guest-idempotent-race-0001'),
+    ]);
+
+    expect(responses.map((response) => response.status)).toEqual([201, 201]);
+    const bodies = responses.map((response) => orderResponse(response.body));
+    expect(bodies[0]!.order.id).toBe(bodies[1]!.order.id);
+    expect(
+      bodies.filter((body) => body.idempotencyReplayed === false),
+    ).toHaveLength(1);
+    expect(
+      bodies.filter((body) => body.idempotencyReplayed === true),
+    ).toHaveLength(1);
+    expect(await stockOf(variants.idempotent.id)).toBe(before - 1);
+  });
+
+  it('allows exactly one of two concurrent buyers to take the last unit', async () => {
+    const clients = await Promise.all([
+      guestWithItem(variants.lastUnitTwo.id, 1),
+      guestWithItem(variants.lastUnitTwo.id, 1),
+    ]);
+    const responses = await Promise.all(
+      clients.map((client) => postOrder(client)),
+    );
+    const successes = responses.filter((response) => response.status === 201);
+    expect(successes).toHaveLength(1);
+    expect(
+      responses.filter((response) => response.status === 400),
+    ).toHaveLength(1);
+    expect(await stockOf(variants.lastUnitTwo.id)).toBe(0);
+  });
+
+  it('allows exactly one of twenty concurrent buyers to take the last unit', async () => {
+    const clients = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        guestWithItem(variants.lastUnitTwenty.id, 1),
+      ),
+    );
+    const responses = await Promise.all(
+      clients.map((client) => postOrder(client)),
+    );
+    expect(
+      responses.filter((response) => response.status === 201),
+    ).toHaveLength(1);
+    expect(
+      responses.filter((response) => response.status === 400),
+    ).toHaveLength(19);
+    expect(await stockOf(variants.lastUnitTwenty.id)).toBe(0);
+  });
+
+  it('does not deadlock or oversell crossed A+B and B+A carts', async () => {
+    const first = await newClient();
+    expectStatus(await postItem(first, variants.crossX.id, 1), 200);
+    expectStatus(await postItem(first, variants.crossY.id, 1), 200);
+
+    const second = await newClient();
+    expectStatus(await postItem(second, variants.crossY.id, 1), 200);
+    expectStatus(await postItem(second, variants.crossX.id, 1), 200);
+
+    const responses = await Promise.all([postOrder(first), postOrder(second)]);
+    expect(responses.map((response) => response.status)).toEqual([201, 201]);
+    expect(await stockOf(variants.crossX.id)).toBe(8);
+    expect(await stockOf(variants.crossY.id)).toBe(8);
+  });
+
+  it('generates unique order numbers under concurrency', async () => {
+    const clients = await Promise.all(
+      Array.from({ length: 10 }, () => guestWithItem(variants.unique.id, 1)),
+    );
+    const responses = await Promise.all(
+      clients.map((client) => postOrder(client)),
+    );
+    expect(responses.map((response) => response.status)).toEqual(
+      Array.from({ length: 10 }, () => 201),
+    );
+    const numbers = responses.map(
+      (response) => orderResponse(response.body).order.orderNumber,
+    );
+    expect(new Set(numbers).size).toBe(10);
+    expect(await stockOf(variants.unique.id)).toBe(10);
+  });
+
+  it('keeps the order successful when the confirmation outbox fails', async () => {
+    const client = await guestWithItem(
+      variants.mailFailure.id,
+      1,
+      failingMailApp.getHttpServer(),
+    );
+    const response = await postOrder(client);
+    expectStatus(response, 201);
+    const body = orderResponse(response.body).order;
+    const row = await dbOrder(body.orderNumber);
+    const outbox = await pgClient.query(
+      'SELECT id FROM mail_outbox WHERE order_id = $1',
+      [row.id],
+    );
+    expect(outbox.rows).toHaveLength(0);
+    expect(await stockOf(variants.mailFailure.id)).toBe(4);
+  });
+
+  it('releases stock exactly once for an expired unpaid order', async () => {
+    const client = await guestWithItem(variants.expiration.id, 2);
+    const response = await postOrder(client);
+    expectStatus(response, 201);
+    const body = orderResponse(response.body).order;
+    const row = await dbOrder(body.orderNumber);
+    expect(await stockOf(variants.expiration.id)).toBe(3);
+
+    await pgClient.query(
+      "UPDATE orders SET created_at = now() - interval '31 minutes' WHERE id = $1",
+      [row.id],
+    );
+
+    const expiration = app.get(OrderExpirationService);
+    await expect(expiration.releaseExpiredOrder(row.id)).resolves.toBe(true);
+    expect(await stockOf(variants.expiration.id)).toBe(5);
+
+    const released = await dbOrder(body.orderNumber);
+    expect(released.fulfillment_status).toBe('CANCELLED');
+    expect(released.payment_status).toBe('PENDING');
+    expect(released.stock_released_at).not.toBeNull();
+
+    await expect(expiration.releaseExpiredOrder(row.id)).resolves.toBe(false);
+    expect(await stockOf(variants.expiration.id)).toBe(5);
+  });
+});

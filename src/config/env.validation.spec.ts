@@ -16,6 +16,7 @@ describe('validateEnvironment', () => {
       CORS_ORIGIN: 'http://localhost:5173',
       COOKIE_DOMAIN: '.brand.example',
       REFRESH_TOKEN_GRACE_SECONDS: 10,
+      ORDER_PAYMENT_TIMEOUT_MINUTES: 30,
       TRUST_PROXY_HOPS: 1,
     });
   });
