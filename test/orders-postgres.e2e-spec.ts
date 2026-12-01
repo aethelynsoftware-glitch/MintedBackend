@@ -119,7 +119,9 @@ describe('Orders (real PostgreSQL e2e)', () => {
   const emailA = `${prefix}-a@example.test`;
   const emailB = `${prefix}-b@example.test`;
   const cartTokens: string[] = [];
+  const orderCounterYear = new Date().getUTCFullYear();
   let ipCounter = 0;
+  let initialOrderCounter: number | undefined;
 
   let categoryId: string;
   let activeProductId: string;
@@ -165,6 +167,11 @@ describe('Orders (real PostgreSQL e2e)', () => {
     databaseUrl.searchParams.delete('schema');
     pgClient = new Client({ connectionString: databaseUrl.toString() });
     await pgClient.connect();
+    const orderCounter = await pgClient.query<{ last_value: number }>(
+      'SELECT last_value FROM order_counters WHERE year = $1',
+      [orderCounterYear],
+    );
+    initialOrderCounter = orderCounter.rows[0]?.last_value;
 
     categoryId = randomUUID();
     await pgClient.query(
@@ -368,6 +375,16 @@ describe('Orders (real PostgreSQL e2e)', () => {
         await pgClient.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
           [userAId, userBId],
         ]);
+        if (initialOrderCounter === undefined) {
+          await pgClient.query('DELETE FROM order_counters WHERE year = $1', [
+            orderCounterYear,
+          ]);
+        } else {
+          await pgClient.query(
+            'UPDATE order_counters SET last_value = $2, updated_at = now() WHERE year = $1',
+            [orderCounterYear, initialOrderCounter],
+          );
+        }
       } finally {
         await pgClient.end();
       }
