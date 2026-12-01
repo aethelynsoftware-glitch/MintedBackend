@@ -6,7 +6,7 @@ import { validateEnvironment } from './config/env.validation';
 
 async function bootstrap() {
   const environment = validateEnvironment(process.env);
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true });
   configureApplication(app, environment);
   await app.listen(environment.PORT);
 }

@@ -22,6 +22,13 @@ export class CsrfGuard implements CanActivate {
       return true;
     }
 
+    if (
+      request.method.toUpperCase() === 'POST' &&
+      request.path === '/api/v1/payments/webhook'
+    ) {
+      return true;
+    }
+
     const cookieToken = request.cookies?.['minted_csrf'];
     const headerToken = request.header('X-CSRF-Token');
     let expectedFamilyId: string | null = null;

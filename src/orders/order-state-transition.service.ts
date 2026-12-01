@@ -18,6 +18,7 @@ const validStates = new Set([
   'CANCELLED/PENDING',
   'CANCELLED/FAILED',
   'CANCELLED/REFUNDED',
+  'CANCELLED/REFUND_PENDING',
 ]);
 
 const allowedTransitions = new Map<string, ReadonlySet<string>>([
@@ -25,6 +26,8 @@ const allowedTransitions = new Map<string, ReadonlySet<string>>([
     'PENDING/PENDING',
     new Set(['PROCESSING/PAID', 'CANCELLED/PENDING', 'CANCELLED/FAILED']),
   ],
+  ['CANCELLED/PENDING', new Set(['CANCELLED/REFUND_PENDING'])],
+  ['CANCELLED/FAILED', new Set(['CANCELLED/REFUND_PENDING'])],
   ['PROCESSING/PAID', new Set(['SHIPPED/PAID', 'CANCELLED/REFUNDED'])],
   ['SHIPPED/PAID', new Set(['DELIVERED/PAID'])],
 ]);

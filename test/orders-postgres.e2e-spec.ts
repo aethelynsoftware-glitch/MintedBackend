@@ -5,6 +5,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { Client } from 'pg';
+import Stripe from 'stripe';
 import { AppModule } from '../src/app.module';
 import { configureApplication } from '../src/app.setup';
 import {
@@ -13,6 +14,7 @@ import {
 } from '../src/config/env.validation';
 import { MailService } from '../src/mail/mail.service';
 import { OrderExpirationService } from '../src/orders/order-expiration.service';
+import { PaymentsService } from '../src/payments/payments.service';
 import { hashPassword } from '../src/security/password-hasher';
 
 type TestRequest = ReturnType<
@@ -161,6 +163,8 @@ describe('Orders (real PostgreSQL e2e)', () => {
     process.env.CART_MAX_LINE_QUANTITY = '10';
     process.env.CART_TTL_DAYS = '30';
     process.env.ORDER_PAYMENT_TIMEOUT_MINUTES = '30';
+    process.env.STRIPE_SECRET_KEY = 'sk_test_local_fixture';
+    process.env.STRIPE_WEBHOOK_SECRET = 'whsec_local_fixture';
     resetValidatedEnvironmentCacheForTests();
 
     const databaseUrl = new URL(testDbUrl);
@@ -310,7 +314,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
-    app = moduleFixture.createNestApplication();
+    app = moduleFixture.createNestApplication({ rawBody: true });
     configureApplication(app, validateEnvironment(process.env));
     await app.init();
 
@@ -337,6 +341,10 @@ describe('Orders (real PostgreSQL e2e)', () => {
     }
     if (pgClient) {
       try {
+        await pgClient.query(
+          'DELETE FROM payment_events WHERE order_id IN (SELECT id FROM orders WHERE customer_email LIKE $1)',
+          [`${prefix}%`],
+        );
         await pgClient.query(
           'DELETE FROM orders WHERE customer_email LIKE $1',
           [`${prefix}%`],
@@ -1285,6 +1293,196 @@ describe('Orders (real PostgreSQL e2e)', () => {
     );
     expect(outbox.rows).toHaveLength(0);
     expect(await stockOf(variants.mailFailure.id)).toBe(4);
+  });
+
+  it('authorizes payment intents and derives the amount from the order', async () => {
+    const variant = await createVariant(expirationProductId, 'L', 'Blanco', 5);
+    const client = await guestWithItem(variant.id, 1);
+    const response = await postOrder(client);
+    const order = orderResponse(response.body).order;
+    const foreign = await newClient();
+    const service = app.get(PaymentsService);
+    const create = jest.fn(
+      (input: {
+        amount: number;
+        currency: string;
+        metadata: { orderId: string };
+      }) =>
+        Promise.resolve({
+          id: 'pi_auth_fixture',
+          client_secret: 'local_client_secret',
+          ...input,
+        }),
+    );
+    const stub = { paymentIntents: { create } } as unknown as Stripe;
+    const spy = jest
+      .spyOn(service as unknown as { stripe: () => Stripe }, 'stripe')
+      .mockReturnValue(stub);
+    try {
+      const denied = await withClient(
+        foreign,
+        foreign.agent.post('/api/v1/payments/create-intent'),
+      ).send({ orderId: order.id });
+      expectStatus(denied, 404);
+      expect(create).not.toHaveBeenCalled();
+      await pgClient.query(
+        "UPDATE orders SET stripe_intent_started_at = now() - interval '24 hours' WHERE id = $1",
+        [order.id],
+      );
+      const stale = await withClient(
+        client,
+        client.agent.post('/api/v1/payments/create-intent'),
+      )
+        .set('X-Order-Access-Token', order.guestAccessToken!)
+        .send({ orderId: order.id });
+      expectStatus(stale, 409);
+      expect(create).not.toHaveBeenCalled();
+      await pgClient.query(
+        'UPDATE orders SET stripe_intent_started_at = NULL WHERE id = $1',
+        [order.id],
+      );
+      const allowed = await withClient(
+        client,
+        client.agent.post('/api/v1/payments/create-intent'),
+      )
+        .set('X-Order-Access-Token', order.guestAccessToken!)
+        .send({ orderId: order.id });
+      expectStatus(allowed, 200);
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          amount: Math.round(Number(order.total) * 100),
+          currency: 'usd',
+          metadata: { orderId: order.id },
+        }),
+        expect.anything(),
+      );
+      const stored = await pgClient.query<{ stripe_payment_intent_id: string }>(
+        'SELECT stripe_payment_intent_id FROM orders WHERE id=$1',
+        [order.id],
+      );
+      expect(stored.rows[0]!.stripe_payment_intent_id).toBe('pi_auth_fixture');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('verifies signed Stripe bytes, deduplicates failure and records late success', async () => {
+    const client = await guestWithItem(variants.expiration.id, 1);
+    const response = await postOrder(client);
+    expectStatus(response, 201);
+    const order = orderResponse(response.body).order;
+    const intentId = `pi_${randomUUID().replaceAll('-', '')}`;
+    await pgClient.query(
+      'UPDATE orders SET stripe_payment_intent_id = $2 WHERE id = $1',
+      [order.id, intentId],
+    );
+    const stripe = new Stripe('sk_test_local_fixture');
+    const sendEvent = async (
+      type: string,
+      eventId: string,
+      invalid = false,
+    ) => {
+      const amount = Math.round(Number(order.total) * 100);
+      const raw = JSON.stringify({
+        id: eventId,
+        object: 'event',
+        type,
+        data: {
+          object: {
+            id: intentId,
+            object: 'payment_intent',
+            amount,
+            amount_received: type === 'payment_intent.succeeded' ? amount : 0,
+            currency: 'usd',
+            metadata: { orderId: order.id },
+          },
+        },
+      });
+      const signature = stripe.webhooks.generateTestHeaderString({
+        payload: raw,
+        secret: 'whsec_local_fixture',
+      });
+      return request(app.getHttpServer())
+        .post('/api/v1/payments/webhook')
+        .set('Content-Type', 'application/json')
+        .set('stripe-signature', signature)
+        .send(invalid ? `${raw} ` : raw);
+    };
+    const before = await stockOf(variants.expiration.id);
+    const eventId = `evt_${randomUUID()}`;
+    expectStatus(
+      await sendEvent('payment_intent.payment_failed', eventId, true),
+      400,
+    );
+    await pgClient.query(
+      "UPDATE orders SET created_at = now() - interval '31 minutes' WHERE id = $1",
+      [order.id],
+    );
+    const [responses] = await Promise.all([
+      Promise.all([
+        sendEvent('payment_intent.payment_failed', eventId),
+        sendEvent('payment_intent.payment_failed', eventId),
+      ]),
+      app.get(OrderExpirationService).releaseExpiredOrder(order.id),
+    ]);
+    expect(responses.map((r) => r.status)).toEqual([200, 200]);
+    expect(await stockOf(variants.expiration.id)).toBe(before + 1);
+    const events = await pgClient.query(
+      'SELECT id FROM payment_events WHERE provider_event_id = $1',
+      [eventId],
+    );
+    expect(events.rowCount).toBe(1);
+    expectStatus(
+      await sendEvent('payment_intent.succeeded', `evt_${randomUUID()}`),
+      200,
+    );
+    const updated = await dbOrder(order.orderNumber);
+    expect(updated.fulfillment_status).toBe('CANCELLED');
+    expect(updated.payment_status).toBe('REFUND_PENDING');
+    expect(await stockOf(variants.expiration.id)).toBe(before + 1);
+  });
+
+  it('accepts a signed successful payment and marks the order paid', async () => {
+    const variant = await createVariant(expirationProductId, 'XL', 'Azul', 5);
+    const client = await guestWithItem(variant.id, 1);
+    const order = orderResponse((await postOrder(client)).body).order;
+    const intentId = `pi_${randomUUID().replaceAll('-', '')}`;
+    await pgClient.query(
+      'UPDATE orders SET stripe_payment_intent_id = $2 WHERE id = $1',
+      [order.id, intentId],
+    );
+    const amount = Math.round(Number(order.total) * 100);
+    const payload = JSON.stringify({
+      id: `evt_${randomUUID()}`,
+      object: 'event',
+      type: 'payment_intent.succeeded',
+      data: {
+        object: {
+          id: intentId,
+          object: 'payment_intent',
+          amount,
+          amount_received: amount,
+          currency: 'usd',
+          metadata: { orderId: order.id },
+        },
+      },
+    });
+    const signature = new Stripe(
+      'sk_test_local_fixture',
+    ).webhooks.generateTestHeaderString({
+      payload,
+      secret: 'whsec_local_fixture',
+    });
+    const result = await request(app.getHttpServer())
+      .post('/api/v1/payments/webhook')
+      .set('Content-Type', 'application/json')
+      .set('stripe-signature', signature)
+      .send(payload);
+    expectStatus(result, 200);
+    const updated = await dbOrder(order.orderNumber);
+    expect(updated.payment_status).toBe('PAID');
+    expect(updated.fulfillment_status).toBe('PROCESSING');
+    expect(await stockOf(variant.id)).toBe(4);
   });
 
   it('releases stock exactly once for an expired unpaid order', async () => {

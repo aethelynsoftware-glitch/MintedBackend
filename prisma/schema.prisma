@@ -35,6 +35,7 @@ enum PaymentStatus {
   PAID
   FAILED
   REFUNDED
+  REFUND_PENDING
 
   @@map("payment_status")
 }
@@ -177,6 +178,8 @@ model Order {
   paymentMethod           PaymentMethod?    @map("payment_method")
   fulfillmentStatus       FulfillmentStatus @default(PENDING) @map("fulfillment_status")
   shippingAddressSnapshot String            @map("shipping_address_snapshot") @db.Text
+  stripeIntentStartedAt   DateTime?         @map("stripe_intent_started_at") @db.Timestamptz(3)
+  stripePaymentIntentId   String?           @unique @map("stripe_payment_intent_id") @db.VarChar(255)
   trackingCode            String?           @map("tracking_code") @db.VarChar(128)
   notes                   String?           @db.Text
   stockDeductedAt         DateTime?         @map("stock_deducted_at") @db.Timestamptz(3)

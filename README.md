@@ -108,8 +108,7 @@ admin mutation routes yet.
 
 The following backend concerns are intentionally deferred: generic registration
 responses after email delivery is implemented; revoking all sessions after a
-password change; persisted size `sort_order`; and a `REFUND_PENDING`
-order/payment state for asynchronous gateway refunds.
+password change; persisted size `sort_order`; and asynchronous gateway refund execution.
 
 ## Catálogo público
 
@@ -430,7 +429,7 @@ The order state constraint permits only:
 | ------------------------------------ | ------------------------------- |
 | `PENDING`                            | `PENDING`                       |
 | `PROCESSING`, `SHIPPED`, `DELIVERED` | `PAID`                          |
-| `CANCELLED`                          | `PENDING`, `FAILED`, `REFUNDED` |
+| `CANCELLED`                          | `PENDING`, `FAILED`, `REFUND_PENDING`, `REFUNDED` |
 
 `DELIVERED / REFUNDED` is invalid in this lifecycle; refunds after delivery
 require an explicitly modeled return flow. A failed payment must atomically set
@@ -551,3 +550,22 @@ Guest cart session IDs must be generated from at least 32 cryptographically
 random bytes; `expires_at` supports cleanup. The seed commit initializes the
 single `store_settings` row. Commit 4 must extend Zod environment validation to
 require `JWT_SECRET` with at least 32 characters and no default value.
+
+## Stripe payments
+
+Configure `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` per instance.
+`POST /api/v1/payments/create-intent` accepts an order UUID and requires the
+owner session or the guest order token, plus CSRF protection. Amounts are
+calculated from the persisted order in USD. An ambiguous creation attempt
+without a saved PaymentIntent ID is blocked after 23 hours and requires manual
+Stripe reconciliation, preventing a retry after Stripe can prune its idempotency
+key. Monitor these cases and reconcile them before allowing another charge.
+Register
+`POST /api/v1/payments/webhook` for Stripe snapshot payment-intent events;
+its Stripe signature is verified against the original request bytes.
+
+A late successful payment on a cancelled order is marked `REFUND_PENDING`;
+this implementation does not automatically issue a refund. Operators must
+monitor and resolve these orders with Stripe. An external worker is still
+required for expiration, and the Stripe webhook secret must be protected from
+logs at the proxy and application layers.

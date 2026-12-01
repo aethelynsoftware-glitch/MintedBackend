@@ -128,6 +128,22 @@ describe('PostgreSQL CHECK constraints', () => {
     );
   });
 
+  it('permits refund pending only on a cancelled order', async () => {
+    await expectCheckViolation(
+      "UPDATE orders SET payment_status = 'REFUND_PENDING' WHERE id = $1",
+      [orderId],
+    );
+    await client.query(
+      "UPDATE orders SET fulfillment_status = 'CANCELLED', payment_status = 'REFUND_PENDING' WHERE id = $1",
+      [orderId],
+    );
+    const row = await client.query<{ payment_status: string }>(
+      'SELECT payment_status FROM orders WHERE id = $1',
+      [orderId],
+    );
+    expect(row.rows[0]!.payment_status).toBe('REFUND_PENDING');
+  });
+
   it('rejects a half-populated idempotency key pair', async () => {
     await expectCheckViolation(
       `UPDATE orders
