@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { FulfillmentStatus, PaymentStatus } from '../../generated/prisma/enums';
 import { validateEnvironment } from '../config/env.validation';
 import { PrismaService } from '../database/prisma.service';
 
@@ -11,16 +12,13 @@ export class OrderExpirationService {
   /**
    * Releases an unpaid order exactly once. The conditional UPDATE is the
    * mutex: only the transaction that flips stock_released_at from NULL to a
-   * value may restore stock. Not scheduled yet; a worker must call this with
-   * orders older than ORDER_PAYMENT_TIMEOUT_MINUTES.
+   * value may restore stock.
    */
   async releaseExpiredOrder(
     orderId: string,
     now: Date = new Date(),
   ): Promise<boolean> {
-    const cutoff = new Date(
-      now.getTime() - this.environment.ORDER_PAYMENT_TIMEOUT_MINUTES * 60_000,
-    );
+    const cutoff = this.cutoff(now);
 
     return this.prisma.$transaction(async (transaction) => {
       const released = await transaction.$queryRaw<Array<{ id: string }>>`
@@ -61,5 +59,40 @@ export class OrderExpirationService {
 
       return true;
     });
+  }
+
+  /**
+   * Entry point for the deployment worker. Select a bounded batch of old
+   * PENDING/PENDING orders and release each one through the same guarded path.
+   * A recommended schedule is every 60 seconds with a limit of 100.
+   */
+  async expireDueOrders(limit = 100, now: Date = new Date()): Promise<number> {
+    const cutoff = this.cutoff(now);
+    const dueOrders = await this.prisma.order.findMany({
+      where: {
+        stockDeductedAt: { not: null },
+        stockReleasedAt: null,
+        fulfillmentStatus: FulfillmentStatus.PENDING,
+        paymentStatus: PaymentStatus.PENDING,
+        createdAt: { lte: cutoff },
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+      take: Math.min(Math.max(limit, 1), 1_000),
+    });
+
+    let released = 0;
+    for (const order of dueOrders) {
+      if (await this.releaseExpiredOrder(order.id, now)) {
+        released += 1;
+      }
+    }
+    return released;
+  }
+
+  private cutoff(now: Date): Date {
+    return new Date(
+      now.getTime() - this.environment.ORDER_PAYMENT_TIMEOUT_MINUTES * 60_000,
+    );
   }
 }

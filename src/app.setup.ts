@@ -20,7 +20,9 @@ export function configureApplication(
   const expressApp = app.getHttpAdapter().getInstance() as Express;
   expressApp.set('trust proxy', environment.TRUST_PROXY_HOPS);
   app.enableCors({
-    origin: environment.CORS_ORIGIN,
+    // An array makes the cors middleware reject non-matching origins instead
+    // of echoing the configured origin to every caller.
+    origin: [environment.CORS_ORIGIN],
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: [

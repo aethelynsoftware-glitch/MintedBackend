@@ -295,8 +295,12 @@ record `stock_deducted_at`; the cart lines are deleted in the same transaction.
 `[A-Za-z0-9._:-]`, and is scoped as `user:<uuid>` or
 `guest:<sha256(cart cookie)>`. A replay returns the original order with
 `idempotencyReplayed: true`, including when two retries run concurrently. The
-email confirmation is queued in `mail_outbox` after the transaction commits;
-an outbox failure is logged and never rolls back or fails an order. A future
+order stores two SHA-256 digests: the canonical request (scope, cart id,
+contact email, shipping address, payment method and notes) and the sorted cart
+snapshot (variant, quantity, price). Reusing the key with a different payload
+or a different cart returns `422` and never reuses the previous order. The
+email confirmation is queued in `mail_outbox` after the transaction commits; an
+outbox failure is logged and never rolls back or fails an order. A future
 worker will deliver those rows with the configured provider.
 
 Guests receive a one-time 256-bit `guestAccessToken` in the creation response.
@@ -304,18 +308,50 @@ Only its SHA-256 hash is stored (`guest_access_token_hash`); subsequent reads
 use `GET /api/v1/orders/:orderNumber` with `X-Order-Access-Token`. Missing,
 wrong or cross-user tokens return an identical 404, and both order routes send
 `Cache-Control: private, no-store` with `Vary: Cookie, X-Order-Access-Token`.
+The token is never written to application logs, error messages or error
+responses. CORS allows `X-Order-Access-Token` and `Idempotency-Key` only for
+`CORS_ORIGIN`; any other origin gets no `Access-Control-Allow-Origin` header.
+
+The yearly sequence is `ORD-YYYY-XXXX` with `last_value` bounded to `9 999` by
+`order_counters_value_range_check`. Allocating the next number at the limit
+fails the transaction with `409 Conflict` and rolls back stock, the order and
+the counter; the next calendar year starts from a fresh counter row. The
+design intentionally stops rather than reusing or overflowing a number.
 
 `OrderExpirationService.releaseExpiredOrder(orderId)` is the guarded release
 path for unpaid orders older than `ORDER_PAYMENT_TIMEOUT_MINUTES` (30 by
 default). Its conditional `UPDATE` flips `stock_released_at` only once while
 the order is still `PENDING/PENDING`, then restores stock in the same
 transaction; repeated calls return `false` without double-restoring stock.
-No scheduler is wired yet, so the deployment worker must invoke it.
+`expireDueOrders(limit = 100)` is the batch entry point for a worker.
 
-Migrations `20261201130000_orders_atomic_creation` and
-`20261201131000_orders_idempotency_invariants` add idempotency, guest access,
-notes and the mail outbox, plus CHECKs for the idempotency pair and the
-lowercase SHA-256 guest hash format.
+**The application does not start a scheduler.** The deployment must run a
+worker or cron job that calls `expireDueOrders()` (or
+`releaseExpiredOrder(orderId)`) from a Nest application context. Recommended
+schedule: **every 60 seconds**, batch limit `100`; run it in one process or
+accept that `releaseExpiredOrder` is idempotent if several replicas overlap.
+Example worker body:
+
+```ts
+const app = await NestFactory.createApplicationContext(AppModule);
+try {
+  const expiration = app.get(OrderExpirationService);
+  const released = await expiration.expireDueOrders(100);
+  console.log(`released ${released} expired orders`);
+} finally {
+  await app.close();
+}
+```
+
+Schedule it with cron, systemd timer, Kubernetes CronJob or the platform's job
+runner, and alert if the pending backlog keeps growing. A missing worker means
+abandoned orders keep their stock reserved indefinitely.
+
+Migrations `20261201130000_orders_atomic_creation`,
+`20261201131000_orders_idempotency_invariants` and
+`20261201140000_order_idempotency_fingerprints` add idempotency, guest access,
+notes, the mail outbox and the request/cart fingerprints, plus CHECKs for the
+four idempotency columns and the lowercase SHA-256 guest hash format.
 
 ## Despliegue y cookies
 

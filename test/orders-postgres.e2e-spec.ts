@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { createHash, randomUUID } from 'node:crypto';
-import { INestApplication } from '@nestjs/common';
+import { INestApplication, Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import type { App } from 'supertest/types';
@@ -133,6 +133,9 @@ describe('Orders (real PostgreSQL e2e)', () => {
   let idempotentProductId: string;
   let expirationProductId: string;
   let mailFailureProductId: string;
+  let overflowProductId: string;
+  let deadlockProductId: string;
+  let mergeProductId: string;
   let userAId: string;
   let userBId: string;
 
@@ -194,6 +197,9 @@ describe('Orders (real PostgreSQL e2e)', () => {
       `${prefix} mail failure`,
       '8.00',
     );
+    overflowProductId = await createProduct(`${prefix} overflow`, '9.00');
+    deadlockProductId = await createProduct(`${prefix} deadlock`, '11.00');
+    mergeProductId = await createProduct(`${prefix} merge race`, '7.00');
 
     variants.a = await createVariant(activeProductId, 'M', 'Negro', 50);
     variants.b = await createVariant(activeProductId, 'L', 'Azul', 50);
@@ -261,6 +267,20 @@ describe('Orders (real PostgreSQL e2e)', () => {
       'Negro',
       5,
     );
+    variants.overflow = await createVariant(overflowProductId, 'M', 'Negro', 2);
+    variants.deadlockX = await createVariant(
+      deadlockProductId,
+      'M',
+      'Negro',
+      40,
+    );
+    variants.deadlockY = await createVariant(
+      deadlockProductId,
+      'L',
+      'Blanco',
+      40,
+    );
+    variants.merge = await createVariant(mergeProductId, 'M', 'Negro', 10);
 
     userAId = randomUUID();
     userBId = randomUUID();
@@ -430,6 +450,15 @@ describe('Orders (real PostgreSQL e2e)', () => {
       [variantId],
     );
     return result.rows[0]!.stock_quantity;
+  }
+
+  async function deadlockCount(): Promise<number> {
+    const result = await pgClient.query<{ deadlocks: string }>(
+      `SELECT deadlocks::text AS deadlocks
+       FROM pg_stat_database
+       WHERE datname = current_database()`,
+    );
+    return Number(result.rows[0]!.deadlocks);
   }
 
   async function clearUserCart(userId: string): Promise<void> {
@@ -815,6 +844,264 @@ describe('Orders (real PostgreSQL e2e)', () => {
       bodies.filter((body) => body.idempotencyReplayed === true),
     ).toHaveLength(1);
     expect(await stockOf(variants.idempotent.id)).toBe(before - 1);
+  });
+
+  it('rejects a reused Idempotency-Key with a different payload using 422', async () => {
+    const client = await guestWithItem(variants.idempotent.id, 1);
+    const before = await stockOf(variants.idempotent.id);
+    const key = 'guest-idempotent-payload-0001';
+    expectStatus(await postOrder(client, shippingPayload(), key), 201);
+
+    const changedPayload = shippingPayload();
+    changedPayload.shippingAddress.fullName = 'Different Buyer';
+    const rejected = await postOrder(client, changedPayload, key);
+
+    expectStatus(rejected, 422);
+    expect((rejected.body as { message: string }).message).toContain(
+      'otro payload',
+    );
+    expect(await stockOf(variants.idempotent.id)).toBe(before - 1);
+    const count = await pgClient.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM orders WHERE idempotency_key = $1',
+      [key],
+    );
+    expect(count.rows[0]!.count).toBe('1');
+  });
+
+  it('rejects a reused Idempotency-Key when the same cart gets different lines', async () => {
+    const client = await guestWithItem(variants.idempotent.id, 1);
+    const beforeC = await stockOf(variants.c.id);
+    const key = 'guest-idempotent-cart-lines-0001';
+    expectStatus(await postOrder(client, shippingPayload(), key), 201);
+
+    expectStatus(await postItem(client, variants.c.id, 1), 200);
+    const rejected = await postOrder(client, shippingPayload(), key);
+
+    expectStatus(rejected, 422);
+    expect((rejected.body as { message: string }).message).toContain(
+      'otro carrito',
+    );
+    expect(await stockOf(variants.c.id)).toBe(beforeC);
+    const count = await pgClient.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM orders WHERE idempotency_key = $1',
+      [key],
+    );
+    expect(count.rows[0]!.count).toBe('1');
+  });
+
+  it('rejects a reused Idempotency-Key after the user cart is replaced', async () => {
+    await clearUserCart(userAId);
+    const userA = await loginClient(emailA);
+    expectStatus(await postItem(userA, variants.idempotent.id, 1), 200);
+    const key = 'user-idempotent-cart-id-0001';
+    expectStatus(await postOrder(userA, shippingPayload(), key), 201);
+
+    await clearUserCart(userAId);
+    expectStatus(await postItem(userA, variants.idempotent.id, 1), 200);
+    const rejected = await postOrder(userA, shippingPayload(), key);
+
+    expectStatus(rejected, 422);
+    expect((rejected.body as { message: string }).message).toContain(
+      'otro payload',
+    );
+    const count = await pgClient.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM orders WHERE idempotency_key = $1',
+      [key],
+    );
+    expect(count.rows[0]!.count).toBe('1');
+    await clearUserCart(userAId);
+  });
+
+  it('returns identical 404 bodies and app headers for missing and wrong-token orders', async () => {
+    const client = await guestWithItem(variants.idempotent.id, 1);
+    const created = await postOrder(client);
+    expectStatus(created, 201);
+    const orderNumber = orderResponse(created.body).order.orderNumber;
+    const markerToken = 'SENSITIVE-GUEST-TOKEN-MUST-NOT-BE-LOGGED-0123456789';
+
+    const capturedLogs: string[] = [];
+    const capture = (...args: unknown[]): void => {
+      capturedLogs.push(args.map((value) => String(value)).join(' '));
+    };
+    const spies = [
+      jest.spyOn(Logger.prototype, 'log').mockImplementation(capture),
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(capture),
+      jest.spyOn(Logger.prototype, 'error').mockImplementation(capture),
+      jest.spyOn(Logger.prototype, 'debug').mockImplementation(capture),
+      jest.spyOn(Logger.prototype, 'verbose').mockImplementation(capture),
+    ];
+
+    const { missing, wrongToken, createdWithToken } = await (async () => {
+      try {
+        const otherGuest = await guestWithItem(variants.idempotent.id, 1);
+        return {
+          missing: await getOrder(client, 'ORD-2999-0001'),
+          wrongToken: await getOrder(client, orderNumber, markerToken),
+          createdWithToken: await postOrder(otherGuest),
+        };
+      } finally {
+        for (const spy of spies) {
+          spy.mockRestore();
+        }
+      }
+    })();
+
+    expectStatus(missing, 404);
+    expectStatus(wrongToken, 404);
+    expect(wrongToken.body).toEqual(missing.body);
+    expectStatus(createdWithToken, 201);
+    const issuedToken = orderResponse(createdWithToken.body).order
+      .guestAccessToken;
+    expect(issuedToken).toBeTruthy();
+    expect(capturedLogs.join('\n')).not.toContain(markerToken);
+    expect(capturedLogs.join('\n')).not.toContain(issuedToken!);
+
+    const stableHeaders = (headers: Record<string, unknown>) => {
+      const copy = { ...headers };
+      delete copy.date;
+      delete copy.connection;
+      delete copy['keep-alive'];
+      delete copy['transfer-encoding'];
+      // This counter moves on every request, so it is not part of the
+      // order-specific error contract.
+      delete copy['x-ratelimit-remaining'];
+      return copy;
+    };
+    expect(stableHeaders(wrongToken.headers)).toEqual(
+      stableHeaders(missing.headers),
+    );
+    expect(JSON.stringify(wrongToken.body)).not.toContain(markerToken);
+    expect(JSON.stringify(wrongToken.headers)).not.toContain(markerToken);
+  });
+
+  it('returns 409 and rolls back when the yearly order sequence is exhausted', async () => {
+    const year = new Date().getUTCFullYear();
+    const original = await pgClient.query<{ last_value: number }>(
+      'SELECT last_value FROM order_counters WHERE year = $1',
+      [year],
+    );
+    const client = await guestWithItem(variants.overflow.id, 1);
+    const beforeStock = await stockOf(variants.overflow.id);
+    const beforeItems = await pgClient.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM order_items WHERE product_variant_id = $1',
+      [variants.overflow.id],
+    );
+
+    try {
+      await pgClient.query(
+        `INSERT INTO order_counters (year, last_value, updated_at)
+         VALUES ($1, 9999, now())
+         ON CONFLICT (year)
+         DO UPDATE SET last_value = 9999, updated_at = now()`,
+        [year],
+      );
+
+      const response = await postOrder(client);
+      expectStatus(response, 409);
+      expect((response.body as { message: string }).message).toContain('rango');
+
+      expect(await stockOf(variants.overflow.id)).toBe(beforeStock);
+      const counter = await pgClient.query<{ last_value: number }>(
+        'SELECT last_value FROM order_counters WHERE year = $1',
+        [year],
+      );
+      expect(counter.rows[0]!.last_value).toBe(9999);
+      const afterItems = await pgClient.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM order_items WHERE product_variant_id = $1',
+        [variants.overflow.id],
+      );
+      expect(afterItems.rows[0]!.count).toBe(beforeItems.rows[0]!.count);
+    } finally {
+      if (original.rows[0]) {
+        await pgClient.query(
+          'UPDATE order_counters SET last_value = $2, updated_at = now() WHERE year = $1',
+          [year, original.rows[0].last_value],
+        );
+      } else {
+        await pgClient.query('DELETE FROM order_counters WHERE year = $1', [
+          year,
+        ]);
+      }
+    }
+  });
+
+  it('does not deadlock when guest checkout races guest-cart merge', async () => {
+    for (let iteration = 0; iteration < 2; iteration += 1) {
+      const client = await guestWithItem(variants.merge.id, 1);
+      const started = Date.now();
+      const [checkout, login] = await Promise.all([
+        postOrder(client),
+        withClient(client, client.agent.post('/api/v1/auth/login')).send({
+          email: emailA,
+          password,
+        }),
+      ]);
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expectStatus(login, 200);
+      expect([201, 400]).toContain(checkout.status);
+      await clearUserCart(userAId);
+    }
+  });
+
+  it('keeps one lock order for simultaneous checkout, crossed carts and merge', async () => {
+    const before = await deadlockCount();
+    const started = Date.now();
+    const checkouts: Array<ReturnType<typeof postOrder>> = [];
+
+    for (let index = 0; index < 5; index += 1) {
+      const client = await guestWithItem(variants.deadlockX.id, 1);
+      expectStatus(await postItem(client, variants.deadlockY.id, 1), 200);
+      checkouts.push(postOrder(client));
+    }
+
+    const reversed = await newClient();
+    expectStatus(await postItem(reversed, variants.deadlockY.id, 1), 200);
+    expectStatus(await postItem(reversed, variants.deadlockX.id, 1), 200);
+    checkouts.push(postOrder(reversed));
+
+    // Login merges this guest cart into the user cart while all checkouts run.
+    const mergeGuest = await newClient();
+    expectStatus(await postItem(mergeGuest, variants.deadlockY.id, 1), 200);
+    expectStatus(await postItem(mergeGuest, variants.deadlockX.id, 1), 200);
+    const login = withClient(
+      mergeGuest,
+      mergeGuest.agent.post('/api/v1/auth/login'),
+    ).send({ email: emailA, password });
+
+    const [settled, loginResponse] = await Promise.all([
+      Promise.allSettled(checkouts),
+      login,
+    ]);
+
+    expect(Date.now() - started).toBeLessThan(8_000);
+    expectStatus(loginResponse, 200);
+    expect(
+      settled.map((result) =>
+        result.status === 'fulfilled' ? result.value.status : 500,
+      ),
+    ).toEqual(Array.from({ length: checkouts.length }, () => 201));
+    expect(await deadlockCount()).toBe(before);
+    await clearUserCart(userAId);
+  });
+
+  it('allows X-Order-Access-Token only from the configured CORS origin', async () => {
+    const allowedOrigin = process.env.CORS_ORIGIN ?? 'http://localhost:5173';
+    const preflight = (origin: string) =>
+      request(app.getHttpServer())
+        .options('/api/v1/orders/ORD-2026-0001')
+        .set('Origin', origin)
+        .set('Access-Control-Request-Method', 'GET')
+        .set('Access-Control-Request-Headers', 'x-order-access-token');
+
+    const allowed = await preflight(allowedOrigin);
+    expect([200, 204]).toContain(allowed.status);
+    expect(allowed.headers['access-control-allow-origin']).toBe(allowedOrigin);
+    expect(
+      String(allowed.headers['access-control-allow-headers']).toLowerCase(),
+    ).toContain('x-order-access-token');
+
+    const denied = await preflight('https://attacker.example');
+    expect(denied.headers['access-control-allow-origin']).toBeUndefined();
   });
 
   it('allows exactly one of two concurrent buyers to take the last unit', async () => {

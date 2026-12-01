@@ -184,6 +184,8 @@ model Order {
   guestAccessTokenHash    String?           @unique @map("guest_access_token_hash") @db.Char(64)
   idempotencyScope        String?           @map("idempotency_scope") @db.VarChar(160)
   idempotencyKey          String?           @map("idempotency_key") @db.VarChar(128)
+  idempotencyFingerprint  String?           @map("idempotency_fingerprint") @db.Char(64)
+  idempotencyCartFingerprint String?        @map("idempotency_cart_fingerprint") @db.Char(64)
   createdAt               DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt               DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
 

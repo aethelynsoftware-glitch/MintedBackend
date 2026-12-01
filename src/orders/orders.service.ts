@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { Prisma, ProductStatus } from '../../generated/prisma/client';
@@ -20,7 +21,13 @@ import {
   guestAccessTokenMatches,
   hashGuestAccessToken,
 } from './guest-access';
-import { guestIdempotencyScope, userIdempotencyScope } from './idempotency';
+import {
+  assertFingerprintMatches,
+  createCartFingerprint,
+  createRequestFingerprint,
+  guestIdempotencyScope,
+  userIdempotencyScope,
+} from './idempotency';
 import { formatOrderNumber, MAX_ORDER_SEQUENCE } from './order-number';
 
 export interface OrderRequestContext {
@@ -186,19 +193,17 @@ export class OrdersService {
       throw new BadRequestException('No hay un carrito para procesar');
     }
 
+    const customerEmail =
+      context.userEmail ?? dto.shippingAddress.email?.trim().toLowerCase();
+    if (!customerEmail) {
+      throw new BadRequestException(
+        'El email de contacto es obligatorio para invitados',
+      );
+    }
+
     const scope = context.userId
       ? userIdempotencyScope(context.userId)
       : guestIdempotencyScope(sessionHash!);
-
-    if (idempotencyKey) {
-      const existing = await this.findOrderByIdempotency(scope, idempotencyKey);
-      if (existing) {
-        return {
-          order: this.toOrderResponse(existing),
-          idempotencyReplayed: true,
-        };
-      }
-    }
 
     let result: TransactionResult;
     try {
@@ -210,20 +215,17 @@ export class OrdersService {
           scope,
           idempotencyKey,
           dto,
+          customerEmail,
         ),
       );
     } catch (error) {
       if (idempotencyKey && hasPrismaCode(error, 'P2002')) {
-        const existing = await this.findOrderByIdempotency(
-          scope,
-          idempotencyKey,
+        // The normal path replays under the cart lock. A unique violation here
+        // can only come from a concurrent request using a different cart for
+        // the same buyer and key, so it is a request conflict, not a replay.
+        throw new UnprocessableEntityException(
+          'Idempotency-Key ya utilizada con otro carrito',
         );
-        if (existing) {
-          return {
-            order: this.toOrderResponse(existing),
-            idempotencyReplayed: true,
-          };
-        }
       }
       if (isCounterRangeError(error)) {
         throw new ConflictException(
@@ -286,30 +288,45 @@ export class OrdersService {
     scope: string,
     idempotencyKey: string | undefined,
     dto: CreateOrderDto,
+    customerEmail: string,
   ): Promise<TransactionResult> {
+    const cartId = await this.lockCart(transaction, context, sessionHash);
+
+    // The cart row lock serializes retries. Once this transaction owns it, the
+    // idempotency row (if any) is final, so we can validate that the retry uses
+    // the same request and cart before deciding to replay it.
     if (idempotencyKey) {
       const existing = await transaction.order.findFirst({
         where: { idempotencyScope: scope, idempotencyKey },
         include: { items: true },
       });
       if (existing) {
+        assertFingerprintMatches(
+          existing.idempotencyFingerprint,
+          createRequestFingerprint({
+            scope,
+            cartId,
+            customerEmail,
+            shippingAddress: dto.shippingAddress,
+            paymentMethod: dto.paymentMethod,
+            notes: dto.notes,
+          }),
+          'payload',
+        );
+
+        // After a successful checkout the cart is empty. If it has lines again,
+        // they must be the original snapshot; otherwise the key was reused for
+        // a different cart and must fail instead of replaying a stale order.
+        const currentLines = await this.loadCartLines(transaction, cartId);
+        if (currentLines.length > 0) {
+          assertFingerprintMatches(
+            existing.idempotencyCartFingerprint,
+            createCartFingerprint(currentLines),
+            'carrito',
+          );
+        }
+
         return { kind: 'replayed', order: existing };
-      }
-    }
-
-    const cartId = await this.lockCart(transaction, context, sessionHash);
-
-    // Two retries of the same checkout can both pass the pre-transaction
-    // lookup. The cart row lock serializes them; once this transaction owns the
-    // lock, re-reading the key sees the committed winner and replays it instead
-    // of failing on the now-empty cart.
-    if (idempotencyKey) {
-      const replayed = await transaction.order.findFirst({
-        where: { idempotencyScope: scope, idempotencyKey },
-        include: { items: true },
-      });
-      if (replayed) {
-        return { kind: 'replayed', order: replayed };
       }
     }
 
@@ -369,14 +386,6 @@ export class OrdersService {
         : new Prisma.Decimal(0);
     const total = subtotal.plus(shippingCost).minus(discountAmount);
 
-    const customerEmail =
-      context.userEmail ?? dto.shippingAddress.email?.trim().toLowerCase();
-    if (!customerEmail) {
-      throw new BadRequestException(
-        'El email de contacto es obligatorio para invitados',
-      );
-    }
-
     const guestAccessToken = context.userId
       ? undefined
       : createGuestAccessToken();
@@ -405,6 +414,19 @@ export class OrdersService {
         guestAccessTokenHash,
         idempotencyScope: idempotencyKey ? scope : null,
         idempotencyKey: idempotencyKey ?? null,
+        idempotencyFingerprint: idempotencyKey
+          ? createRequestFingerprint({
+              scope,
+              cartId,
+              customerEmail,
+              shippingAddress: dto.shippingAddress,
+              paymentMethod: dto.paymentMethod,
+              notes: dto.notes,
+            })
+          : null,
+        idempotencyCartFingerprint: idempotencyKey
+          ? createCartFingerprint(lines)
+          : null,
         items: {
           create: lines.map((line) => {
             const unitPrice = new Prisma.Decimal(line.unitPrice);
@@ -511,16 +533,6 @@ export class OrdersService {
     }
 
     return formatOrderNumber(year, lastValue);
-  }
-
-  private async findOrderByIdempotency(
-    scope: string,
-    key: string,
-  ): Promise<OrderWithItems | null> {
-    return this.prisma.order.findFirst({
-      where: { idempotencyScope: scope, idempotencyKey: key },
-      include: { items: true },
-    });
   }
 
   private async enqueueConfirmation(order: OrderWithItems): Promise<void> {
