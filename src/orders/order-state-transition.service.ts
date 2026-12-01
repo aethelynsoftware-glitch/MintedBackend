@@ -28,8 +28,9 @@ const allowedTransitions = new Map<string, ReadonlySet<string>>([
   ],
   ['CANCELLED/PENDING', new Set(['CANCELLED/REFUND_PENDING'])],
   ['CANCELLED/FAILED', new Set(['CANCELLED/REFUND_PENDING'])],
-  ['PROCESSING/PAID', new Set(['SHIPPED/PAID', 'CANCELLED/REFUNDED'])],
-  ['SHIPPED/PAID', new Set(['DELIVERED/PAID'])],
+  ['PROCESSING/PAID', new Set(['SHIPPED/PAID', 'CANCELLED/REFUND_PENDING'])],
+  ['SHIPPED/PAID', new Set(['DELIVERED/PAID', 'CANCELLED/REFUND_PENDING'])],
+  ['CANCELLED/REFUND_PENDING', new Set(['CANCELLED/REFUNDED'])],
 ]);
 
 @Injectable()

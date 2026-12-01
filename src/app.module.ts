@@ -11,11 +11,13 @@ import { ProductsModule } from './products/products.module';
 import { CartModule } from './cart/cart.module';
 import { PaymentsModule } from './payments/payments.module';
 import { AdminProductsModule } from './admin-products/admin-products.module';
+import { AdminOrdersModule } from './admin-orders/admin-orders.module';
 
 @Module({
   imports: [
     PrismaModule,
     AdminProductsModule,
+    AdminOrdersModule,
     PaymentsModule,
     OrdersModule,
     AuthModule,

@@ -181,6 +181,8 @@ model Order {
   paymentMethod           PaymentMethod?    @map("payment_method")
   fulfillmentStatus       FulfillmentStatus @default(PENDING) @map("fulfillment_status")
   shippingAddressSnapshot String            @map("shipping_address_snapshot") @db.Text
+  stripeRefundId          String?           @unique @map("stripe_refund_id") @db.VarChar(255)
+  stripeRefundStartedAt   DateTime?         @map("stripe_refund_started_at") @db.Timestamptz(3)
   stripeIntentStartedAt   DateTime?         @map("stripe_intent_started_at") @db.Timestamptz(3)
   stripePaymentIntentId   String?           @unique @map("stripe_payment_intent_id") @db.VarChar(255)
   trackingCode            String?           @map("tracking_code") @db.VarChar(128)
@@ -205,6 +207,10 @@ model Order {
   @@index([fulfillmentStatus, createdAt])
   @@index([paymentStatus])
   @@index([customerEmail])
+  @@index([orderNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "orders_admin_number_trgm_idx")
+  @@index([customerName(ops: raw("gin_trgm_ops"))], type: Gin, map: "orders_admin_name_trgm_idx")
+  @@index([customerEmail(ops: raw("gin_trgm_ops"))], type: Gin, map: "orders_admin_email_trgm_idx")
+  @@index([createdAt(sort: Desc), id(sort: Desc)], map: "orders_admin_created_id_idx")
   @@map("orders")
 }
 

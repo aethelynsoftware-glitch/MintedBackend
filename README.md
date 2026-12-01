@@ -103,12 +103,11 @@ uses the database user ID (`request.user.id`) when resolving user-owned data.
 Access tokens expire after 15 minutes. A signed access token has no independent
 revocation record and remains cryptographically valid until expiry; protected
 requests also check that the user exists and use the current database role.
-Every state-changing admin route must apply `CsrfGuard`; there are no production
-admin mutation routes yet.
+Every state-changing admin route is protected by the global `CsrfGuard`.
 
 The following backend concerns are intentionally deferred: generic registration
 responses after email delivery is implemented; revoking all sessions after a
-password change; persisted size `sort_order`; and asynchronous gateway refund execution.
+password change; and persisted size `sort_order`.
 
 ## Catálogo público
 
@@ -576,8 +575,8 @@ Register
 its Stripe signature is verified against the original request bytes.
 
 A late successful payment on a cancelled order is marked `REFUND_PENDING`;
-this implementation does not automatically issue a refund. Operators must
-monitor and resolve these orders with Stripe. An external worker is still
+these late payments require operator review and do not automatically start a
+refund. An administrator can request one through the cancellation endpoint. An external worker is still
 required for expiration, and the Stripe webhook secret must be protected from
 logs at the proxy and application layers.
 
@@ -598,3 +597,26 @@ archiva lógicamente. `POST /admin/products/:id/variants` añade una variante;
 `/stock` permite fijar su stock. Los precios se envían como cadenas decimales
 con hasta dos decimales. El stock especificado es absoluto, por lo que el
 operador debe tomar en cuenta movimientos de inventario concurrentes.
+
+## Despacho de correo y reembolsos
+
+Ejecuta `npm run mail:dispatch` mediante un job externo periódico. Selecciona
+hasta 10 mensajes pendientes con `FOR UPDATE SKIP LOCKED`. Configura SMTP TLS
+implícito con `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` y
+`MAIL_FROM`; `MAIL_TRANSPORT=mock` solo se permite fuera de producción. Los
+mensajes fallidos permanecen pendientes y el proceso devuelve código no cero.
+La entrega es **al menos una vez**: si SMTP acepta y el proceso cae antes del
+commit, el siguiente intento puede duplicar el mensaje. El Message-ID es estable,
+pero SMTP no garantiza deduplicación. No hay scheduler interno.
+
+Los reembolsos se solicitan con clave Stripe estable por orden. Una orden pagada
+cancelada permanece `REFUND_PENDING` hasta confirmar el reembolso; si Stripe no
+responde, repetir la solicitud antes de 23 horas usa la misma clave. Después de
+ese plazo, una operación sin identificador requiere conciliación manual. Para
+reembolsos pendientes es necesario registrar y procesar `refund.updated`.
+
+Run `npm run payments:refunds` as a recurring external job to retry started
+administrative refunds and reconcile known pending refund IDs. The worker uses
+the same order lock and Stripe idempotency key as the API. Monitor failures and
+manually reconcile attempts older than 23 hours without a saved Stripe refund
+ID; do not start a new refund blindly. The application starts no scheduler.

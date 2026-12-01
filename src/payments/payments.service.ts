@@ -132,6 +132,115 @@ export class PaymentsService {
     );
   }
 
+  async retryPendingRefunds(
+    limit = 50,
+  ): Promise<{ processed: number; failed: number }> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100)
+      throw new Error('Invalid batch limit');
+    const orders = await this.prisma.order.findMany({
+      where: {
+        fulfillmentStatus: 'CANCELLED',
+        paymentStatus: 'REFUND_PENDING',
+        stripeRefundStartedAt: { not: null },
+        stripePaymentIntentId: { not: null },
+      },
+      select: { id: true },
+      orderBy: [{ stripeRefundStartedAt: 'asc' }, { id: 'asc' }],
+      take: limit,
+    });
+    let processed = 0,
+      failed = 0;
+    for (const order of orders) {
+      try {
+        await this.requestRefund(order.id);
+        processed++;
+      } catch {
+        failed++;
+      }
+    }
+    return { processed, failed };
+  }
+
+  async requestRefund(orderId: string): Promise<void> {
+    const stripe = this.stripe();
+    const refundFailed = await this.prisma.$transaction(
+      async (tx) => {
+        const locked = await tx.$queryRaw<
+          Array<{ id: string }>
+        >`SELECT id::text AS id FROM orders WHERE id = ${orderId}::uuid FOR UPDATE`;
+        if (!locked.length) throw new NotFoundException('Orden no encontrada');
+        const order = await tx.order.findUniqueOrThrow({
+          where: { id: orderId },
+        });
+        if (
+          order.fulfillmentStatus === 'CANCELLED' &&
+          order.paymentStatus === 'REFUNDED'
+        )
+          return false;
+        if (
+          order.fulfillmentStatus !== 'CANCELLED' ||
+          order.paymentStatus !== 'REFUND_PENDING' ||
+          !order.stripePaymentIntentId ||
+          !order.stripeRefundStartedAt
+        )
+          throw new ConflictException('Reembolso no disponible');
+        if (
+          !order.stripeRefundId &&
+          Date.now() - order.stripeRefundStartedAt.getTime() >=
+            23 * 60 * 60 * 1000
+        )
+          throw new ConflictException('Reembolso requiere conciliación manual');
+        let refund: Stripe.Refund;
+        try {
+          refund = order.stripeRefundId
+            ? await stripe.refunds.retrieve(order.stripeRefundId)
+            : await stripe.refunds.create(
+                {
+                  payment_intent: order.stripePaymentIntentId,
+                  metadata: { orderId },
+                },
+                { idempotencyKey: `minted-refund-${orderId}` },
+              );
+        } catch {
+          throw new ServiceUnavailableException(
+            'No se pudo solicitar el reembolso',
+          );
+        }
+        const intentId =
+          typeof refund.payment_intent === 'string'
+            ? refund.payment_intent
+            : refund.payment_intent?.id;
+        if (
+          intentId !== order.stripePaymentIntentId ||
+          refund.currency !== 'usd' ||
+          !new Prisma.Decimal(order.total).mul(100).eq(refund.amount)
+        )
+          throw new ConflictException(
+            'Reembolso incompatible; requiere conciliación',
+          );
+        const changed = await tx.order.updateMany({
+          where: {
+            id: orderId,
+            fulfillmentStatus: 'CANCELLED',
+            paymentStatus: 'REFUND_PENDING',
+          },
+          data: {
+            stripeRefundId: refund.id,
+            ...(refund.status === 'succeeded'
+              ? { paymentStatus: 'REFUNDED' as const }
+              : {}),
+          },
+        });
+        if (changed.count !== 1)
+          throw new ConflictException('Estado de orden cambió');
+        return refund.status === 'failed' || refund.status === 'canceled';
+      },
+      { timeout: 30000 },
+    );
+    if (refundFailed)
+      throw new ConflictException('Reembolso fallido; requiere conciliación');
+  }
+
   async webhook(raw: Buffer | undefined, signature: string | undefined) {
     const secret = process.env.STRIPE_WEBHOOK_SECRET;
     if (!secret)
@@ -142,6 +251,10 @@ export class PaymentsService {
       event = this.stripe().webhooks.constructEvent(raw, signature, secret);
     } catch {
       throw new BadRequestException('Firma inválida');
+    }
+    if (event.type === 'refund.updated') {
+      await this.reconcileRefund(event);
+      return { received: true };
     }
     if (
       event.type !== 'payment_intent.succeeded' &&
@@ -244,5 +357,54 @@ export class PaymentsService {
       });
     });
     return { received: true };
+  }
+  private async reconcileRefund(
+    event: Stripe.RefundUpdatedEvent,
+  ): Promise<void> {
+    const refund = event.data.object;
+    await this.prisma.$transaction(async (tx) => {
+      const inserted = await tx.$queryRaw<
+        Array<{ id: string }>
+      >`INSERT INTO payment_events (id,provider,provider_event_id,event_type,payload,received_at) VALUES (${randomUUID()}::uuid,'stripe',${event.id},${event.type},${JSON.stringify({ refundId: refund.id })}::jsonb,now()) ON CONFLICT (provider,provider_event_id) DO NOTHING RETURNING id::text AS id`;
+      if (!inserted.length) return;
+      const rows = await tx.$queryRaw<
+        Array<{ id: string }>
+      >`SELECT id::text AS id FROM orders WHERE stripe_refund_id = ${refund.id} FOR UPDATE`;
+      if (!rows[0]) throw new ConflictException('Reembolso desconocido');
+      const order = await tx.order.findUniqueOrThrow({
+        where: { id: rows[0].id },
+      });
+      const intentId =
+        typeof refund.payment_intent === 'string'
+          ? refund.payment_intent
+          : refund.payment_intent?.id;
+      if (
+        intentId !== order.stripePaymentIntentId ||
+        refund.currency !== 'usd' ||
+        !new Prisma.Decimal(order.total).mul(100).eq(refund.amount) ||
+        order.fulfillmentStatus !== 'CANCELLED'
+      )
+        throw new ConflictException('Reembolso incompatible');
+      if (
+        refund.status === 'succeeded' &&
+        order.paymentStatus === 'REFUND_PENDING'
+      ) {
+        const changed = await tx.order.updateMany({
+          where: {
+            id: order.id,
+            fulfillmentStatus: 'CANCELLED',
+            paymentStatus: 'REFUND_PENDING',
+            stripeRefundId: refund.id,
+          },
+          data: { paymentStatus: 'REFUNDED' },
+        });
+        if (changed.count !== 1)
+          throw new ConflictException('Estado de orden cambió');
+      }
+      await tx.paymentEvent.update({
+        where: { id: inserted[0]!.id },
+        data: { orderId: order.id, processedAt: new Date() },
+      });
+    });
   }
 }

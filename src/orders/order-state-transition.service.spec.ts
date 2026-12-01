@@ -64,4 +64,44 @@ describe('OrderStateTransitionService', () => {
       ),
     ).toThrow(ConflictException);
   });
+  it('allows paid cancellation to await refund and then confirms it', () => {
+    expect(() =>
+      service.assertTransition(
+        {
+          fulfillmentStatus: FulfillmentStatus.PROCESSING,
+          paymentStatus: PaymentStatus.PAID,
+        },
+        {
+          fulfillmentStatus: FulfillmentStatus.CANCELLED,
+          paymentStatus: PaymentStatus.REFUND_PENDING,
+        },
+      ),
+    ).not.toThrow();
+    expect(() =>
+      service.assertTransition(
+        {
+          fulfillmentStatus: FulfillmentStatus.CANCELLED,
+          paymentStatus: PaymentStatus.REFUND_PENDING,
+        },
+        {
+          fulfillmentStatus: FulfillmentStatus.CANCELLED,
+          paymentStatus: PaymentStatus.REFUNDED,
+        },
+      ),
+    ).not.toThrow();
+  });
+  it('rejects cancellation after delivery', () => {
+    expect(() =>
+      service.assertTransition(
+        {
+          fulfillmentStatus: FulfillmentStatus.DELIVERED,
+          paymentStatus: PaymentStatus.PAID,
+        },
+        {
+          fulfillmentStatus: FulfillmentStatus.CANCELLED,
+          paymentStatus: PaymentStatus.REFUND_PENDING,
+        },
+      ),
+    ).toThrow(ConflictException);
+  });
 });
