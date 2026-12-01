@@ -244,10 +244,11 @@ changes) in addition to the global throttler; IPv4 is keyed per address and
 IPv6 per `/64` prefix. The counter is in-process, so a multi-replica
 deployment should replace it with a shared store.
 
-Adding or updating a line uses a non-locking read for the initial error and a
-conditional `INSERT ... ON CONFLICT ... DO UPDATE ... WHERE` for the write: the
-cart never issues `FOR UPDATE` against `product_variants` and therefore never
-reserves stock. Concurrent adds of the same variant produce one line, and the
+Cart line mutations lock the cart row in the same transaction as the write,
+serializing them with checkout and cart merge. Adding or updating a line uses a
+non-locking read for the initial error and a conditional
+`INSERT ... ON CONFLICT ... DO UPDATE ... WHERE` for the write: the cart never
+issues `FOR UPDATE` against `product_variants` and therefore never reserves stock. Concurrent adds of the same variant produce one line, and the
 combined quantity is capped by `LEAST(CART_MAX_LINE_QUANTITY, stock_quantity)`;
 a rejected add returns 400 rather than silently clamping the request. The
 maximum per line is `CART_MAX_LINE_QUANTITY` (10 by default). Inventory is only

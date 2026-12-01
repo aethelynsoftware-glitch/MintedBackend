@@ -1047,6 +1047,83 @@ describe('Orders (real PostgreSQL e2e)', () => {
     }
   });
 
+  it.each(['patch', 'delete'] as const)(
+    'serializes %s of a cart line with checkout cart locking',
+    async (operation) => {
+      const client = await guestWithItem(variants.merge.id, 1);
+      const cart = await withClient(client, client.agent.get('/api/v1/cart'));
+      const itemId = (cart.body as { items: Array<{ id: string }> }).items[0]!
+        .id;
+      const token = cartTokens[cartTokens.length - 1]!;
+      const hash = createHash('sha256').update(token).digest('hex');
+      await pgClient.query('BEGIN');
+      let mutation: Promise<{ status: number }> | undefined;
+      let settled = false;
+      try {
+        await pgClient.query(
+          'SELECT id FROM carts WHERE session_id = $1 FOR UPDATE',
+          [hash],
+        );
+        const req =
+          operation === 'patch'
+            ? client.agent
+                .patch(`/api/v1/cart/items/${itemId}`)
+                .send({ quantity: 2 })
+            : client.agent.delete(`/api/v1/cart/items/${itemId}`);
+        mutation = withClient(client, req).then((response) => {
+          settled = true;
+          return response;
+        });
+        await new Promise<void>((resolve) => setTimeout(resolve, 250));
+        expect(settled).toBe(false);
+      } finally {
+        await pgClient.query('ROLLBACK');
+        if (mutation) await mutation;
+      }
+      expect((await mutation).status).toBe(200);
+      const checkout = await postOrder(client);
+      if (operation === 'patch') {
+        expectStatus(checkout, 201);
+        expect(orderResponse(checkout.body).order.items[0]!.quantity).toBe(2);
+      } else {
+        expectStatus(checkout, 400);
+      }
+    },
+  );
+
+  it.each(['patch', 'delete'] as const)(
+    'keeps checkout consistent with concurrent %s',
+    async (operation) => {
+      const client = await guestWithItem(variants.merge.id, 1);
+      const cart = await withClient(client, client.agent.get('/api/v1/cart'));
+      const itemId = (cart.body as { items: Array<{ id: string }> }).items[0]!
+        .id;
+      const req =
+        operation === 'patch'
+          ? client.agent
+              .patch(`/api/v1/cart/items/${itemId}`)
+              .send({ quantity: 2 })
+          : client.agent.delete(`/api/v1/cart/items/${itemId}`);
+      const [checkout, mutation] = await Promise.all([
+        postOrder(client),
+        withClient(client, req),
+      ]);
+      if (checkout.status === 201) {
+        const quantity = orderResponse(checkout.body).order.items[0]!.quantity;
+        if (operation === 'patch' && mutation.status === 200)
+          expect(quantity).toBe(2);
+        else {
+          expectStatus(mutation, 404);
+          expect(quantity).toBe(1);
+        }
+      } else {
+        expect(operation).toBe('delete');
+        expectStatus(checkout, 400);
+        expectStatus(mutation, 200);
+      }
+    },
+  );
+
   it('does not deadlock when guest checkout races guest-cart merge', async () => {
     for (let iteration = 0; iteration < 2; iteration += 1) {
       const client = await guestWithItem(variants.merge.id, 1);

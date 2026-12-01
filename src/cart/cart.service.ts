@@ -132,10 +132,9 @@ export class CartService {
     const lookup = await this.resolveWritableCart(context);
     const maxQuantity = this.environment.CART_MAX_LINE_QUANTITY;
 
-    // Sin FOR UPDATE: el carrito nunca bloquea ni reserva inventario. La
-    // sentencia es una UPSERT condicional; el WHERE del DO UPDATE se reevalúa
-    // tras el bloqueo implícito de la fila en conflicto.
-    const upserted = await this.prisma.$queryRaw<Array<{ id: string }>>`
+    const upserted = await this.prisma.$transaction(async (transaction) => {
+      await this.lockCartForMutation(transaction, lookup.cartId);
+      return transaction.$queryRaw<Array<{ id: string }>>`
       INSERT INTO cart_items
         (id, cart_id, product_variant_id, quantity, created_at, updated_at)
       SELECT
@@ -163,7 +162,8 @@ export class CartService {
          WHERE id = EXCLUDED.product_variant_id)
       )
       RETURNING id::text AS id
-    `;
+      `;
+    });
 
     if (upserted.length !== 1) {
       await this.throwAddFailure(
@@ -186,7 +186,9 @@ export class CartService {
     if (!lookup.cartId) {
       throw new NotFoundException('Ítem de carrito no encontrado');
     }
-    const updated = await this.prisma.$queryRaw<Array<{ id: string }>>`
+    const updated = await this.prisma.$transaction(async (transaction) => {
+      await this.lockCartForMutation(transaction, lookup.cartId!);
+      return transaction.$queryRaw<Array<{ id: string }>>`
       UPDATE cart_items ci
       SET quantity = ${quantity}::int, updated_at = now()
       FROM product_variants pv
@@ -199,7 +201,8 @@ export class CartService {
         AND p.status = 'ACTIVE'::product_status
         AND c.is_active = true
       RETURNING ci.id::text AS id
-    `;
+      `;
+    });
 
     if (updated.length !== 1) {
       const ownItem = await this.prisma.cartItem.findFirst({
@@ -225,8 +228,11 @@ export class CartService {
     if (!lookup.cartId) {
       throw new NotFoundException('Ítem de carrito no encontrado');
     }
-    const removed = await this.prisma.cartItem.deleteMany({
-      where: { id: itemId, cartId: lookup.cartId },
+    const removed = await this.prisma.$transaction(async (transaction) => {
+      await this.lockCartForMutation(transaction, lookup.cartId!);
+      return transaction.cartItem.deleteMany({
+        where: { id: itemId, cartId: lookup.cartId },
+      });
     });
     if (removed.count !== 1) {
       throw new NotFoundException('Ítem de carrito no encontrado');
@@ -242,8 +248,25 @@ export class CartService {
         ...(lookup.clearSessionCookie ? { clearSessionCookie: true } : {}),
       };
     }
-    await this.prisma.cartItem.deleteMany({ where: { cartId: lookup.cartId } });
+    await this.prisma.$transaction(async (transaction) => {
+      await this.lockCartForMutation(transaction, lookup.cartId!);
+      await transaction.cartItem.deleteMany({
+        where: { cartId: lookup.cartId },
+      });
+    });
     return this.cartResult(lookup);
+  }
+
+  private async lockCartForMutation(
+    transaction: Prisma.TransactionClient,
+    cartId: string,
+  ): Promise<void> {
+    const rows = await transaction.$queryRaw<Array<{ id: string }>>`
+      SELECT id::text AS id FROM carts WHERE id = ${cartId}::uuid FOR UPDATE
+    `;
+    if (rows.length !== 1) {
+      throw new NotFoundException('Carrito no encontrado');
+    }
   }
 
   async mergeGuestCartIntoUser(
