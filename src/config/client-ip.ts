@@ -57,7 +57,9 @@ function addressToBigInt(address: string): bigint | null {
   return null;
 }
 
-function cidrRange(cidr: string): { value: bigint; mask: bigint } | null {
+function cidrRange(
+  cidr: string,
+): { bits: 32 | 128; value: bigint; mask: bigint } | null {
   const [address, prefixText] = cidr.split('/');
   if (!address || !prefixText) {
     return null;
@@ -77,17 +79,31 @@ function cidrRange(cidr: string): { value: bigint; mask: bigint } | null {
   }
   const mask = bits === 32 ? 0xffffffffn : (1n << 128n) - 1n;
   const shifted = mask << BigInt(bits - prefix);
-  return { value: value & (shifted & mask), mask: shifted & mask };
+  return {
+    bits: bits,
+    value: value & (shifted & mask),
+    mask: shifted & mask,
+  };
 }
 
 export function isInCidrs(address: string, cidrs: readonly string[]): boolean {
-  const candidate = addressToBigInt(address);
+  const normalized = normalizeAddress(address);
+  const version = isIP(normalized);
+  const bits = version === 4 ? 32 : version === 6 ? 128 : 0;
+  if (bits === 0) {
+    return false;
+  }
+  const candidate = addressToBigInt(normalized);
   if (candidate === null) {
     return false;
   }
   return cidrs.some((cidr) => {
     const range = cidrRange(cidr);
-    return range !== null && (candidate & range.mask) === range.value;
+    return (
+      range !== null &&
+      range.bits === bits &&
+      (candidate & range.mask) === range.value
+    );
   });
 }
 

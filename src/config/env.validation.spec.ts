@@ -16,6 +16,7 @@ describe('validateEnvironment', () => {
       CORS_ORIGIN: 'http://localhost:5173',
       COOKIE_DOMAIN: '.brand.example',
       REFRESH_TOKEN_GRACE_SECONDS: 10,
+      TRUST_PROXY_HOPS: 1,
     });
   });
 
@@ -40,5 +41,16 @@ describe('validateEnvironment', () => {
         COOKIE_DOMAIN: 'https://other.example/path',
       }),
     ).toThrow('Invalid environment configuration');
+  });
+
+  it('requires TRUST_PROXY_HOPS in production', () => {
+    expect(() =>
+      validateEnvironment({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://minted:secret@localhost:5432/minted',
+        JWT_SECRET: 'test-secret-that-is-at-least-thirty-two-characters',
+        CORS_ORIGIN: 'https://shop.example.com',
+      }),
+    ).toThrow('TRUST_PROXY_HOPS');
   });
 });

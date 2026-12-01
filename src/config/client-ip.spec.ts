@@ -54,6 +54,8 @@ describe('client IP resolution', () => {
     expect(isInCidrs('203.0.113.42', ['203.0.113.0/24'])).toBe(true);
     expect(isInCidrs('203.0.114.42', ['203.0.113.0/24'])).toBe(false);
     expect(isInCidrs('2606:4700:abcd::1', ['2606:4700::/32'])).toBe(true);
+    expect(isInCidrs('203.0.113.42', ['2606:4700::/32'])).toBe(false);
+    expect(isInCidrs('2606:4700:abcd::1', ['203.0.113.0/24'])).toBe(false);
     expect(guestCartRateLimitKey('2001:db8:abcd:12::1')).toBe(
       '2001:db8:abcd:12::/64',
     );

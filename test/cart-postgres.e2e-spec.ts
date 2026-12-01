@@ -7,7 +7,10 @@ import type { App } from 'supertest/types';
 import { Client } from 'pg';
 import { AppModule } from '../src/app.module';
 import { configureApplication } from '../src/app.setup';
-import { validateEnvironment } from '../src/config/env.validation';
+import {
+  resetValidatedEnvironmentCacheForTests,
+  validateEnvironment,
+} from '../src/config/env.validation';
 import { hashPassword } from '../src/security/password-hasher';
 
 type TestRequest = ReturnType<
@@ -91,6 +94,7 @@ describe('Cart (real PostgreSQL e2e)', () => {
     process.env.GUEST_CART_CREATE_WINDOW_SECONDS = '60';
     process.env.CART_MAX_LINE_QUANTITY = '10';
     process.env.CART_TTL_DAYS = '30';
+    resetValidatedEnvironmentCacheForTests();
 
     const databaseUrl = new URL(testDbUrl);
     databaseUrl.searchParams.delete('schema');
@@ -223,6 +227,7 @@ describe('Cart (real PostgreSQL e2e)', () => {
     } else {
       process.env.NODE_ENV = previousNodeEnv;
     }
+    resetValidatedEnvironmentCacheForTests();
   });
 
   function nextIp(): string {
@@ -333,10 +338,7 @@ describe('Cart (real PostgreSQL e2e)', () => {
   }
 
   async function clearUserCart(userId: string): Promise<void> {
-    await pgClient.query(
-      'DELETE FROM cart_items WHERE cart_id IN (SELECT id FROM carts WHERE user_id = $1)',
-      [userId],
-    );
+    await pgClient.query('DELETE FROM carts WHERE user_id = $1', [userId]);
   }
 
   async function setStock(variant: string, stock: number): Promise<void> {
@@ -691,5 +693,124 @@ describe('Cart (real PostgreSQL e2e)', () => {
       await postItem(await newClient(), variantId, 1, `${base}::9`),
       429,
     );
+  });
+
+  it('rejects a guest cart mutation without CSRF token', async () => {
+    const client = await newClient();
+    const response = await client.agent
+      .post('/api/v1/cart/items')
+      .set('X-Forwarded-For', client.ip)
+      .send({ variantId, quantity: 1 });
+    expectStatus(response, 403);
+  });
+
+  it('rejects PATCH quantity above the per-line maximum', async () => {
+    const client = await newClient();
+    expectStatus(await postItem(client, variantId, 1), 200);
+    const itemId = (await cartOf(client)).items[0]!.id;
+    expectStatus(await patchItem(client, itemId, 11), 400);
+  });
+
+  it('applies free shipping only when available subtotal reaches the configured threshold', async () => {
+    await setPrice('50.00');
+    const below = await newClient();
+    try {
+      expectStatus(await postItem(below, variantId, 1), 200);
+      expect(await cartOf(below)).toMatchObject({
+        subtotal: '50.00',
+        shippingCost: '9.99',
+        total: '59.99',
+      });
+
+      const atThreshold = await newClient();
+      expectStatus(await postItem(atThreshold, variantId, 2), 200);
+      expect(await cartOf(atThreshold)).toMatchObject({
+        subtotal: '100.00',
+        shippingCost: '0.00',
+        total: '100.00',
+      });
+    } finally {
+      await setPrice('45.00');
+    }
+  });
+
+  it('does not create carts for read-only mutations and keeps DELETE /cart idempotent', async () => {
+    const guest = await newClient();
+    expectStatus(await clearCart(guest), 204);
+    expectStatus(await patchItem(guest, randomUUID(), 1), 404);
+    expectStatus(await deleteItem(guest, randomUUID()), 404);
+    const guestRead = await withClient(guest, guest.agent.get('/api/v1/cart'));
+    expectStatus(guestRead, 200);
+    expect(
+      (guestRead.headers['set-cookie'] as string[] | undefined) ?? [],
+    ).not.toEqual(
+      expect.arrayContaining([expect.stringContaining('cart_session_id=')]),
+    );
+
+    await clearUserCart(userAId);
+    const user = await loginClient(emailA);
+    expectStatus(await clearCart(user), 204);
+    expectStatus(await patchItem(user, randomUUID(), 1), 404);
+    expectStatus(await deleteItem(user, randomUUID()), 404);
+    const userCart = await pgClient.query(
+      'SELECT id FROM carts WHERE user_id = $1',
+      [userAId],
+    );
+    expect(userCart.rows).toHaveLength(0);
+  });
+
+  it('creates a single cart for a user with no prior cart under concurrent requests', async () => {
+    await clearUserCart(userAId);
+    const user = await loginClient(emailA);
+    const responses = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        withClient(user, user.agent.post('/api/v1/cart/items')).send({
+          variantId: highStockVariantId,
+          quantity: 1,
+        }),
+      ),
+    );
+    for (const response of responses) {
+      captureCartToken(response.headers);
+      expectStatus(response, 200);
+    }
+    const carts = await pgClient.query<{ id: string }>(
+      'SELECT id FROM carts WHERE user_id = $1',
+      [userAId],
+    );
+    expect(carts.rows).toHaveLength(1);
+    const cart = await cartOf(user);
+    expect(cart.itemCount).toBe(8);
+  });
+
+  it('handles concurrent logins with the same guest token without blocking login', async () => {
+    await clearUserCart(userAId);
+    const guest = await newClient();
+    expectStatus(await postItem(guest, variantId, 2), 200);
+
+    const csrf = await guest.agent.get('/api/v1/auth/csrf').expect(200);
+    const csrfToken = (csrf.body as { csrfToken: string }).csrfToken;
+    const [a, b] = await Promise.all([
+      guest.agent
+        .post('/api/v1/auth/login')
+        .set('X-CSRF-Token', csrfToken)
+        .set('X-Forwarded-For', guest.ip)
+        .send({ email: emailA, password }),
+      guest.agent
+        .post('/api/v1/auth/login')
+        .set('X-CSRF-Token', csrfToken)
+        .set('X-Forwarded-For', guest.ip)
+        .send({ email: emailA, password }),
+    ]);
+
+    expect([200, 401, 403]).toContain(a.status);
+    expect([200, 401, 403]).toContain(b.status);
+    expect([a.status, b.status]).toContain(200);
+
+    const carts = await pgClient.query<{ id: string }>(
+      'SELECT id FROM carts WHERE user_id = $1',
+      [userAId],
+    );
+    expect(carts.rows.length).toBeLessThanOrEqual(1);
   });
 });

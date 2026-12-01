@@ -207,6 +207,12 @@ access cookie on `/cart`, and `CsrfGuard` must see the refresh cookie to bind
 authenticated cart mutations to the refresh family. Keeping them under
 `/api/v1/auth` made real browsers look anonymous on the cart and caused 403.
 
+**Registered debt (before Commit 16):** move `minted_refresh` back to
+`Path=/api/v1/auth`, so refresh tokens are not sent on every API request. The
+double-submit CSRF token for authenticated mutations must then be bound to a
+`familyId` claim in the access token rather than the refresh cookie, preserving
+CSRF protection after the path change.
+
 ## Carrito
 
 `GET /api/v1/cart`, `GET /api/v1/cart/items/:itemId`,
@@ -288,13 +294,12 @@ API: ambas defensas son necesarias.
 
 ### Cadena de proxies y IP del limitador
 
-`TRUST_PROXY_HOPS` (por defecto `1`) fija cuántos saltos de
-`X-Forwarded-For` se consideran de confianza; Express lo usa para `req.ip`
-y el carrito aplica el mismo recorte al calcular la clave del limitador. La
-cadena documentada es **Cloudflare → Traefik → API**, por lo que en producción
-se configura `TRUST_PROXY_HOPS=2`: Cloudflare añade la IP real del cliente y
-Traefik añade la IP del edge de Cloudflare; el limitador toma la entrada
-correspondiente de la derecha y agrupa IPv6 por `/64`.
+`TRUST_PROXY_HOPS` fija cuántos saltos de `X-Forwarded-For` se consideran de
+confianza; Express lo usa para `req.ip` y el carrito aplica el mismo recorte al
+calcular la clave del limitador. **En producción la variable es obligatoria y
+no tiene valor por defecto**: con la cadena documentada **Cloudflare → Traefik →
+API** debe valer `2`. Con el valor por defecto 1 detrás de Traefik, el throttler
+global y el límite de login agrupan a todos los usuarios en la misma IP.
 
 `CLOUDFLARE_PROXY_CIDRS` es una lista separada por comas de rangos de
 Cloudflare (por ejemplo `173.245.48.0/20,2606:4700::/32`; completa con la lista

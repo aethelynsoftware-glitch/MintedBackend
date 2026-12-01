@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
@@ -84,6 +85,7 @@ interface WritableCartLookup extends CartLookup {
 @Injectable()
 export class CartService {
   private readonly environment = validateEnvironment(process.env);
+  private readonly logger = new Logger(CartService.name);
 
   constructor(
     private readonly prisma: PrismaService,
@@ -180,7 +182,10 @@ export class CartService {
     itemId: string,
     quantity: number,
   ): Promise<CartResult> {
-    const lookup = await this.resolveWritableCart(context);
+    const lookup = await this.resolveReadOnlyCart(context);
+    if (!lookup.cartId) {
+      throw new NotFoundException('Ítem de carrito no encontrado');
+    }
     const updated = await this.prisma.$queryRaw<Array<{ id: string }>>`
       UPDATE cart_items ci
       SET quantity = ${quantity}::int, updated_at = now()
@@ -216,7 +221,10 @@ export class CartService {
     context: CartRequestContext,
     itemId: string,
   ): Promise<CartResult> {
-    const lookup = await this.resolveWritableCart(context);
+    const lookup = await this.resolveReadOnlyCart(context);
+    if (!lookup.cartId) {
+      throw new NotFoundException('Ítem de carrito no encontrado');
+    }
     const removed = await this.prisma.cartItem.deleteMany({
       where: { id: itemId, cartId: lookup.cartId },
     });
@@ -227,7 +235,13 @@ export class CartService {
   }
 
   async clearCart(context: CartRequestContext): Promise<CartResult> {
-    const lookup = await this.resolveWritableCart(context);
+    const lookup = await this.resolveReadOnlyCart(context);
+    if (!lookup.cartId) {
+      return {
+        cart: this.emptyCart(),
+        ...(lookup.clearSessionCookie ? { clearSessionCookie: true } : {}),
+      };
+    }
     await this.prisma.cartItem.deleteMany({ where: { cartId: lookup.cartId } });
     return this.cartResult(lookup);
   }
@@ -240,75 +254,86 @@ export class CartService {
       return false;
     }
 
-    return this.prisma.$transaction(async (transaction) => {
-      const guestCart = await transaction.cart.findFirst({
-        where: {
-          sessionId: this.hashSession(sessionToken),
-          userId: null,
-          expiresAt: { gt: new Date() },
-        },
-        select: { id: true },
+    try {
+      return await this.prisma.$transaction(async (transaction) => {
+        const locked = await transaction.$queryRaw<Array<{ id: string }>>`
+          SELECT id::text AS id
+          FROM carts
+          WHERE session_id = ${this.hashSession(sessionToken)}
+            AND user_id IS NULL
+            AND expires_at > now()
+          FOR UPDATE
+        `;
+        const guestCartId = locked[0]?.id;
+        if (!guestCartId) {
+          return false;
+        }
+
+        const maxQuantity = this.environment.CART_MAX_LINE_QUANTITY;
+        const userCarts = await transaction.$queryRaw<Array<{ id: string }>>`
+          INSERT INTO carts (id, user_id, created_at, updated_at)
+          VALUES (gen_random_uuid(), ${userId}::uuid, now(), now())
+          ON CONFLICT (user_id)
+          DO UPDATE SET updated_at = now()
+          RETURNING id::text AS id
+        `;
+        const userCartId = userCarts[0]?.id;
+        if (!userCartId) {
+          throw new Error('No se pudo resolver el carrito del usuario');
+        }
+
+        await transaction.$queryRaw`
+          WITH eligible AS (
+            SELECT
+              ci.product_variant_id AS variant_id,
+              LEAST(ci.quantity, ${maxQuantity}::int, pv.stock_quantity) AS quantity
+            FROM cart_items ci
+            JOIN product_variants pv ON pv.id = ci.product_variant_id
+            JOIN products p ON p.id = pv.product_id
+            JOIN categories c ON c.id = p.category_id
+            WHERE ci.cart_id = ${guestCartId}::uuid
+              AND p.status = 'ACTIVE'::product_status
+              AND c.is_active = true
+              AND pv.stock_quantity > 0
+            ORDER BY ci.product_variant_id
+          )
+          INSERT INTO cart_items
+            (id, cart_id, product_variant_id, quantity, created_at, updated_at)
+          SELECT gen_random_uuid(), ${userCartId}::uuid, variant_id, quantity, now(), now()
+          FROM eligible
+          ORDER BY variant_id
+          ON CONFLICT (cart_id, product_variant_id)
+          DO UPDATE SET
+            quantity = LEAST(
+              cart_items.quantity + EXCLUDED.quantity,
+              ${maxQuantity}::int,
+              (SELECT stock_quantity FROM product_variants
+               WHERE id = EXCLUDED.product_variant_id)
+            ),
+            updated_at = now()
+        `;
+
+        const deleted = await transaction.cart.deleteMany({
+          where: { id: guestCartId, userId: null },
+        });
+        return deleted.count === 1;
       });
-      if (!guestCart) {
-        return false;
-      }
-
-      const maxQuantity = this.environment.CART_MAX_LINE_QUANTITY;
-      const userCarts = await transaction.$queryRaw<Array<{ id: string }>>`
-      INSERT INTO carts (id, user_id, created_at, updated_at)
-      VALUES (gen_random_uuid(), ${userId}::uuid, now(), now())
-      ON CONFLICT (user_id)
-      DO UPDATE SET updated_at = now()
-      RETURNING id::text AS id
-    `;
-      const userCartId = userCarts[0]?.id;
-      if (!userCartId) {
-        throw new Error('No se pudo resolver el carrito del usuario');
-      }
-
-      await transaction.$queryRaw`
-      WITH eligible AS (
-        SELECT
-          ci.product_variant_id AS variant_id,
-          LEAST(ci.quantity, ${maxQuantity}::int, pv.stock_quantity) AS quantity
-        FROM cart_items ci
-        JOIN product_variants pv ON pv.id = ci.product_variant_id
-        JOIN products p ON p.id = pv.product_id
-        JOIN categories c ON c.id = p.category_id
-        WHERE ci.cart_id = ${guestCart.id}::uuid
-          AND p.status = 'ACTIVE'::product_status
-          AND c.is_active = true
-          AND pv.stock_quantity > 0
-        ORDER BY ci.product_variant_id
-      )
-      INSERT INTO cart_items
-        (id, cart_id, product_variant_id, quantity, created_at, updated_at)
-      SELECT gen_random_uuid(), ${userCartId}::uuid, variant_id, quantity, now(), now()
-      FROM eligible
-      ORDER BY variant_id
-      ON CONFLICT (cart_id, product_variant_id)
-      DO UPDATE SET
-        quantity = LEAST(
-          cart_items.quantity + EXCLUDED.quantity,
-          ${maxQuantity}::int,
-          (SELECT stock_quantity FROM product_variants
-           WHERE id = EXCLUDED.product_variant_id)
-        ),
-        updated_at = now()
-    `;
-
-      await transaction.cart.delete({ where: { id: guestCart.id } });
-      return true;
-    });
+    } catch (error) {
+      this.logger.warn(
+        `cart merge failed; login continues: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return false;
+    }
   }
 
-  private async cartResult(lookup: WritableCartLookup): Promise<CartResult> {
+  private async cartResult(lookup: CartLookup): Promise<CartResult> {
     if (!lookup.cartId) {
       throw new Error('Cart lookup did not resolve a cart');
     }
     return {
       cart: await this.loadCart(lookup.cartId),
       sessionToken: lookup.sessionToken,
+      ...(lookup.clearSessionCookie ? { clearSessionCookie: true } : {}),
     };
   }
 
@@ -331,7 +356,7 @@ export class CartService {
     if (!cart) {
       return { clearSessionCookie: true };
     }
-    await this.renewGuestCart(cart.id);
+    await this.renewGuestCart(cart.id, cart.expiresAt);
     return { cartId: cart.id, sessionToken: context.sessionToken };
   }
 
@@ -339,32 +364,32 @@ export class CartService {
     context: CartRequestContext,
   ): Promise<WritableCartLookup> {
     if (context.userId) {
-      const cart = await this.prisma.cart.findUnique({
-        where: { userId: context.userId },
-        select: { id: true },
-      });
-      if (cart) {
-        return { cartId: cart.id };
+      const cart = await this.prisma.$queryRaw<Array<{ id: string }>>`
+        INSERT INTO carts (id, user_id, created_at, updated_at)
+        VALUES (gen_random_uuid(), ${context.userId}::uuid, now(), now())
+        ON CONFLICT (user_id)
+        DO UPDATE SET updated_at = now()
+        RETURNING id::text AS id
+      `;
+      const cartId = cart[0]?.id;
+      if (!cartId) {
+        throw new Error('No se pudo resolver el carrito del usuario');
       }
-      const created = await this.prisma.cart.create({
-        data: { userId: context.userId },
-        select: { id: true },
-      });
-      return { cartId: created.id };
+      return { cartId };
     }
 
     if (context.sessionToken) {
       const cart = await this.findGuestCart(context.sessionToken);
       if (cart) {
-        await this.renewGuestCart(cart.id);
+        await this.renewGuestCart(cart.id, cart.expiresAt);
         return { cartId: cart.id, sessionToken: context.sessionToken };
       }
     }
 
-    // Limpieza oportunista: acotada y solo cuando se va a crear un carrito de
-    // invitado. No hay tarea en segundo plano que revisar ni desplegar.
-    await this.purgeExpiredGuestCarts();
+    // Rate limit antes de la limpieza oportunista: no regalamos escritura
+    // de purga a IPs ya bloqueadas por creación de carritos.
     this.guestCartRateLimiter.consume(context.ip);
+    await this.purgeExpiredGuestCarts();
     const sessionToken = randomBytes(32).toString('base64url');
     const created = await this.prisma.cart.create({
       data: {
@@ -384,15 +409,16 @@ export class CartService {
         userId: null,
         expiresAt: { gt: new Date() },
       },
-      select: { id: true },
+      select: { id: true, expiresAt: true },
     });
     if (!cart) {
       // El token caducado se elimina en la misma petición que lo detecta.
       await this.prisma.cart.deleteMany({
         where: { sessionId, userId: null, expiresAt: { lte: new Date() } },
       });
+      return null;
     }
-    return cart;
+    return { id: cart.id, expiresAt: cart.expiresAt };
   }
 
   private async purgeExpiredGuestCarts(): Promise<void> {
@@ -407,17 +433,24 @@ export class CartService {
     `;
   }
 
-  private async renewGuestCart(cartId: string): Promise<void> {
+  private async renewGuestCart(
+    cartId: string,
+    expiresAt: Date | null,
+  ): Promise<void> {
+    const ttlMs = this.environment.CART_TTL_DAYS * 24 * 60 * 60 * 1000;
+    if (expiresAt && expiresAt.getTime() - Date.now() > ttlMs / 2) {
+      return;
+    }
     await this.prisma.cart.update({
       where: { id: cartId },
-      data: { expiresAt: this.guestExpiry() },
+      data: { expiresAt: this.guestExpiry(ttlMs) },
     });
   }
 
-  private guestExpiry(): Date {
-    return new Date(
-      Date.now() + this.environment.CART_TTL_DAYS * 24 * 60 * 60 * 1000,
-    );
+  private guestExpiry(
+    ttlMs = this.environment.CART_TTL_DAYS * 24 * 60 * 60 * 1000,
+  ): Date {
+    return new Date(Date.now() + ttlMs);
   }
 
   private hashSession(sessionToken: string): string {
