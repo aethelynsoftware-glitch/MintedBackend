@@ -670,3 +670,63 @@ preserva administradores y sus sesiones, y restaura catálogo y ajustes desde el
 seed backend; **no recrea las órdenes ni los clientes mock del frontend**. La
 operación es transaccional y rechaza bloqueos ocupados con `NOWAIT`. Usa una
 base de demostración aislada y no la conectes a una pasarela real.
+
+## Runbook Coolify y Cloudflare Pages
+
+1. En Coolify crea una aplicación por tienda con este repositorio y el target
+   `production` del Dockerfile. El contenedor escucha en `3000`; provisiona
+   PostgreSQL persistente separado por tienda, respaldos y restauración probada.
+   Las migraciones se ejecutan antes del despliegue desde la imagen target
+   `migration` con `npm run db:migrate:deploy` y `DATABASE_URL` de esa tienda;
+   el runtime de producción no incluye Prisma CLI. No ejecutes seeds demo en
+   producción.
+2. Configura en el gestor de secretos de Coolify `DATABASE_URL`, `JWT_SECRET`,
+   `CORS_ORIGIN` exacto, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`,
+   `MAIL_TRANSPORT`, `MAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
+   `SMTP_PASSWORD`, `TRUST_PROXY_HOPS` y, solo si corresponde,
+   `COOKIE_DOMAIN` y `CLOUDFLARE_PROXY_CIDRS`. Usa HTTPS y ajusta el número de
+   saltos a la cadena real; `DEMO_RESET_ENABLED=false`. No publiques valores
+   secretos en logs, imágenes ni variables `VITE_*`.
+3. En Cloudflare Pages conecta el repositorio frontend, ejecuta `npm ci` y
+   `npm run build` y publica `dist`. Define `VITE_STRIPE_PUBLISHABLE_KEY` con
+   la clave publicable correspondiente al entorno. **Pages estático no crea el
+   proxy `/api`:** configura explícitamente un proxy inverso de mismo origen
+   que dirija `/api/*` a la API, preserve método, cuerpo crudo, query, cookies,
+   cabeceras de firma y múltiples `Set-Cookie`, y aplique bypass de caché a la
+   API. Verifica el enrutamiento real antes de poner la tienda en línea. El proxy
+   de Vite solo afecta desarrollo local; `VITE_API_PROXY_TARGET` permite elegir
+   su destino local y no configura el proxy de producción.
+4. Usa `SameSite=Lax` y `Secure` sobre HTTPS; configura dominio host-only o
+   compartido por tienda según el diseño de origen. Registra el webhook Stripe
+   `/api/v1/payments/webhook` para `payment_intent.succeeded`,
+   `payment_intent.payment_failed` y `refund.updated`; valida entrega y firma
+   de bytes crudos y evita registrar secretos en proxy, CDN y aplicación.
+5. En Scheduled Tasks de la aplicación Coolify, selecciona el contenedor API
+   en ejecución y programa los comandos siguientes. La frecuencia de correo y
+   reembolsos es una recomendación operativa, ajustable según volumen:
+
+   | Cron | Comando en el contenedor | Función |
+   | --- | --- | --- |
+   | `* * * * *` | `node dist/src/outbox-worker.js` | Despachar hasta 10 correos pendientes. |
+   | `*/5 * * * *` | `node dist/src/refund-worker.js` | Reintentar y conciliar reembolsos pendientes. |
+   | `* * * * *` | Véase comando de expiración abajo | Liberar hasta 100 órdenes vencidas. |
+
+   Los scripts `mail:dispatch` y `payments:refunds` en `package.json` apuntan a
+   `dist/` y no coinciden con el layout compilado `dist/src/`; usa las rutas de
+   la tabla hasta corregirlos. No hay ejecutable de expiración empaquetado; con
+   el layout actual, el comando para ese job es:
+
+   ```sh
+   node -e 'const {NestFactory}=require("@nestjs/core");const {AppModule}=require("./dist/src/app.module.js");const {OrderExpirationService}=require("./dist/src/orders/order-expiration.service.js");(async()=>{const app=await NestFactory.createApplicationContext(AppModule,{logger:false});try{await app.get(OrderExpirationService).expireDueOrders(100)}finally{await app.close()}})().catch(()=>{process.stderr.write("expiration failed\n");process.exitCode=1})'
+   ```
+
+   Coolify ejecuta cada comando en el contenedor elegido y usa la zona horaria
+   del servidor. Verifica manualmente cada tarea en un entorno aislado y su
+   historial; monitoriza fallos, órdenes pendientes y backlog. El correo SMTP
+   es al menos una vez, no exactamente una vez. Si una ejecución cae después de
+   la aceptación SMTP puede duplicarse. No reintentes ciegamente reembolsos
+   ambiguos de más de 23 horas: concílialos con Stripe.
+6. Antes de producción: prueba en navegador login, refresh, CSRF, carrito,
+   checkout, webhook y pago Stripe sandbox; valida el proxy y las cookies,
+   revisa `npm audit` de ambos repositorios y configura alertas y backups.
+   El pago sandbox y el proxy de producción no quedan verificados por esta guía.
