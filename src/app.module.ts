@@ -13,6 +13,7 @@ import { PaymentsModule } from './payments/payments.module';
 import { AdminProductsModule } from './admin-products/admin-products.module';
 import { AdminOrdersModule } from './admin-orders/admin-orders.module';
 import { AdminAnalyticsModule } from './admin-analytics/admin-analytics.module';
+import { StoreSettingsModule } from './store-settings/store-settings.module';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { AdminAnalyticsModule } from './admin-analytics/admin-analytics.module';
     AdminProductsModule,
     AdminOrdersModule,
     AdminAnalyticsModule,
+    StoreSettingsModule,
     PaymentsModule,
     OrdersModule,
     AuthModule,

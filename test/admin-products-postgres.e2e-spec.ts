@@ -8,6 +8,7 @@ import { Client } from 'pg';
 import Stripe from 'stripe';
 import { PaymentsService } from '../src/payments/payments.service';
 import { OutboxDispatcherService } from '../src/mail/outbox-dispatcher.service';
+import { catalog } from '../src/store-settings/demo-seed';
 import { AppModule } from '../src/app.module';
 import { configureApplication } from '../src/app.setup';
 import {
@@ -619,6 +620,269 @@ describe('Admin catalog (real PostgreSQL e2e)', () => {
         [...ids, ...outsideIds],
       ]);
       await db.query('DELETE FROM users WHERE id=$1', [userId]);
+    }
+  });
+  it('protects settings and uses persisted shipping rules in cart and checkout', async () => {
+    const admin = await login('admin');
+    const customer = await login('customer');
+    const productId = randomUUID(),
+      variantId = randomUUID();
+    const year = new Date().getUTCFullYear();
+    const original = await db.query('SELECT * FROM store_settings WHERE id=1');
+    const originalCounter = await db.query<{ last_value: number }>(
+      'SELECT last_value FROM order_counters WHERE year=$1',
+      [year],
+    );
+    try {
+      await request(app.getHttpServer())
+        .get('/api/v1/admin/settings')
+        .expect(401);
+      await customer.agent.get('/api/v1/admin/settings').expect(403);
+      await customer.agent
+        .put('/api/v1/admin/settings')
+        .set('X-CSRF-Token', customer.csrf)
+        .send({ bannerMessage: 'not allowed' })
+        .expect(403);
+      await admin.agent
+        .put('/api/v1/admin/settings')
+        .send({ storeName: 'No CSRF' })
+        .expect(403);
+      await admin.agent
+        .put('/api/v1/admin/settings')
+        .set('X-CSRF-Token', admin.csrf)
+        .send({})
+        .expect(400);
+      await admin.agent
+        .put('/api/v1/admin/settings')
+        .set('X-CSRF-Token', admin.csrf)
+        .send({ currency: 'EUR' })
+        .expect(400);
+      await admin.agent
+        .put('/api/v1/admin/settings')
+        .set('X-CSRF-Token', admin.csrf)
+        .send({ freeShippingThreshold: '0.001' })
+        .expect(400);
+      await admin.agent
+        .put('/api/v1/admin/settings')
+        .set('X-CSRF-Token', admin.csrf)
+        .send({ freeShippingThreshold: null })
+        .expect(400);
+      await admin.agent
+        .put('/api/v1/admin/settings')
+        .set('X-CSRF-Token', admin.csrf)
+        .send({
+          freeShippingThreshold: '25.00',
+          standardShippingRate: '3.50',
+          bannerMessage: 'Promo test',
+        })
+        .expect(200);
+      const publicSettings = await request(app.getHttpServer())
+        .get('/api/v1/settings')
+        .expect(200);
+      expect(publicSettings.body).toMatchObject({
+        freeShippingThreshold: '25.00',
+        standardShippingRate: '3.50',
+        bannerMessage: 'Promo test',
+      });
+      expect(publicSettings.headers['cache-control']).toBe('no-store');
+      await db.query(
+        `INSERT INTO products (id,category_id,sku,name,slug,description,price,updated_at) VALUES ($1,$2,$3,'Settings fixture',$4,'test',20,now())`,
+        [productId, categoryId, `${prefix}-settings`, `${prefix}-settings`],
+      );
+      await db.query(
+        `INSERT INTO product_variants (id,product_id,sku,size,color_name,color_hex,stock_quantity,updated_at) VALUES ($1,$2,$3,'M','Black','#000000',5,now())`,
+        [variantId, productId, `${prefix}-settings-v`],
+      );
+      const added = await customer.agent
+        .post('/api/v1/cart/items')
+        .set('X-CSRF-Token', customer.csrf)
+        .send({ variantId, quantity: 1 })
+        .expect(200);
+      expect(added.body).toMatchObject({
+        subtotal: '20.00',
+        shippingCost: '3.50',
+        total: '23.50',
+      });
+      await admin.agent
+        .put('/api/v1/admin/settings')
+        .set('X-CSRF-Token', admin.csrf)
+        .send({ freeShippingThreshold: '20.00' })
+        .expect(200);
+      const cart = await customer.agent.get('/api/v1/cart').expect(200);
+      expect(cart.body).toMatchObject({
+        subtotal: '20.00',
+        shippingCost: '0.00',
+        total: '20.00',
+      });
+      const order = await customer.agent
+        .post('/api/v1/orders')
+        .set('X-CSRF-Token', customer.csrf)
+        .send({
+          shippingAddress: {
+            fullName: 'Customer Test',
+            addressLine1: '1 Main',
+            city: 'Test',
+            postalCode: '12345',
+            country: 'US',
+          },
+          paymentMethod: 'credit_card',
+        })
+        .expect(201);
+      expect(order.body).toMatchObject({
+        order: { subtotal: '20.00', shippingCost: '0.00', total: '20.00' },
+      });
+    } finally {
+      await db.query('DELETE FROM orders WHERE user_id=$1', [customerId]);
+      await db.query('DELETE FROM carts WHERE user_id=$1', [customerId]);
+      await db.query('DELETE FROM products WHERE id=$1', [productId]);
+      const row = original.rows[0] as {
+        store_name: string;
+        currency: string;
+        free_shipping_threshold: string;
+        standard_shipping_rate: string;
+        support_email: string | null;
+        banner_message: string | null;
+        enable_discounts: boolean;
+        updated_at: Date;
+      };
+      await db.query(
+        'UPDATE store_settings SET store_name=$1,currency=$2,free_shipping_threshold=$3,standard_shipping_rate=$4,support_email=$5,banner_message=$6,enable_discounts=$7,updated_at=$8 WHERE id=1',
+        [
+          row.store_name,
+          row.currency,
+          row.free_shipping_threshold,
+          row.standard_shipping_rate,
+          row.support_email,
+          row.banner_message,
+          row.enable_discounts,
+          row.updated_at,
+        ],
+      );
+      if (originalCounter.rows[0])
+        await db.query(
+          'UPDATE order_counters SET last_value=$2 WHERE year=$1',
+          [year, originalCounter.rows[0].last_value],
+        );
+      else await db.query('DELETE FROM order_counters WHERE year=$1', [year]);
+    }
+  });
+  it('fails closed for demo reset and restores the isolated catalog when explicitly enabled', async () => {
+    const admin = await login('admin');
+    const customer = await login('customer');
+    const original = await db.query('SELECT * FROM store_settings WHERE id=1');
+    const oldEnabled = process.env.DEMO_RESET_ENABLED;
+    const oldStripeKey = process.env.STRIPE_SECRET_KEY;
+    const oldWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+    try {
+      delete process.env.DEMO_RESET_ENABLED;
+      await admin.agent
+        .post('/api/v1/admin/demo/reset')
+        .set('X-CSRF-Token', admin.csrf)
+        .send({ confirm: 'RESET_DEMO' })
+        .expect(403);
+      process.env.DEMO_RESET_ENABLED = 'true';
+      await customer.agent
+        .post('/api/v1/admin/demo/reset')
+        .set('X-CSRF-Token', customer.csrf)
+        .send({ confirm: 'RESET_DEMO' })
+        .expect(403);
+      await admin.agent
+        .post('/api/v1/admin/demo/reset')
+        .set('X-CSRF-Token', admin.csrf)
+        .send({ confirm: 'wrong' })
+        .expect(400);
+      await admin.agent
+        .post('/api/v1/admin/demo/reset')
+        .set('X-CSRF-Token', admin.csrf)
+        .send({ confirm: 'RESET_DEMO' })
+        .expect(403);
+      delete process.env.STRIPE_SECRET_KEY;
+      delete process.env.STRIPE_WEBHOOK_SECRET;
+      process.env.NODE_ENV = 'production';
+      await admin.agent
+        .post('/api/v1/admin/demo/reset')
+        .set('X-CSRF-Token', admin.csrf)
+        .send({ confirm: 'RESET_DEMO' })
+        .expect(403);
+      process.env.NODE_ENV = 'development';
+      await db.query('BEGIN');
+      try {
+        await db.query('LOCK TABLE orders IN ACCESS SHARE MODE');
+        await admin.agent
+          .post('/api/v1/admin/demo/reset')
+          .set('X-CSRF-Token', admin.csrf)
+          .send({ confirm: 'RESET_DEMO' })
+          .expect(409);
+      } finally {
+        await db.query('ROLLBACK');
+      }
+      const reset = await admin.agent
+        .post('/api/v1/admin/demo/reset')
+        .set('X-CSRF-Token', admin.csrf)
+        .send({ confirm: 'RESET_DEMO' })
+        .expect(201);
+      expect(reset.body).toEqual({
+        reset: true,
+        catalogProducts: catalog.length,
+      });
+      const seeded = await db.query<{ count: string }>(
+        'SELECT count(*)::text AS count FROM products',
+      );
+      expect(Number(seeded.rows[0]!.count)).toBe(catalog.length);
+      expect(
+        (
+          await db.query<{ count: string }>(
+            "SELECT count(*)::text AS count FROM users WHERE role='ADMIN' AND id=$1",
+            [adminId],
+          )
+        ).rows[0]!.count,
+      ).toBe('1');
+      expect(
+        (
+          await db.query<{ count: string }>(
+            "SELECT count(*)::text AS count FROM users WHERE role='CUSTOMER'",
+            [],
+          )
+        ).rows[0]!.count,
+      ).toBe('0');
+    } finally {
+      process.env.NODE_ENV = 'development';
+      if (oldEnabled === undefined) delete process.env.DEMO_RESET_ENABLED;
+      else process.env.DEMO_RESET_ENABLED = oldEnabled;
+      if (oldStripeKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = oldStripeKey;
+      if (oldWebhookSecret === undefined)
+        delete process.env.STRIPE_WEBHOOK_SECRET;
+      else process.env.STRIPE_WEBHOOK_SECRET = oldWebhookSecret;
+      await db.query('DELETE FROM products WHERE sku = ANY($1::text[])', [
+        catalog.map((item) => item.sku),
+      ]);
+      await db.query('DELETE FROM categories WHERE name = ANY($1::text[])', [
+        [...new Set(catalog.map((item) => item.category))],
+      ]);
+      const row = original.rows[0] as {
+        store_name: string;
+        currency: string;
+        free_shipping_threshold: string;
+        standard_shipping_rate: string;
+        support_email: string | null;
+        banner_message: string | null;
+        enable_discounts: boolean;
+        updated_at: Date;
+      };
+      await db.query(
+        'UPDATE store_settings SET store_name=$1,currency=$2,free_shipping_threshold=$3,standard_shipping_rate=$4,support_email=$5,banner_message=$6,enable_discounts=$7,updated_at=$8 WHERE id=1',
+        [
+          row.store_name,
+          row.currency,
+          row.free_shipping_threshold,
+          row.standard_shipping_rate,
+          row.support_email,
+          row.banner_message,
+          row.enable_discounts,
+          row.updated_at,
+        ],
+      );
     }
   });
 });

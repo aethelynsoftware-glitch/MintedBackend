@@ -645,3 +645,23 @@ clientes `CUSTOMER` creados en el periodo, variantes con stock ≤ 5 y cinco
 `newCustomers` es un conteo de cuentas, no compradores únicos. La alerta de
 stock es actual y no está restringida por el periodo. El índice de órdenes por
 fecha y el índice de clientes por rol/fecha respaldan los filtros del periodo.
+
+## Configuración y reset demo
+
+`GET /api/v1/settings` expone las reglas comerciales sin caché;
+`GET /api/v1/admin/settings` y `PUT /api/v1/admin/settings` requieren `ADMIN`,
+y la actualización requiere además CSRF. Los importes se aceptan con hasta dos
+decimales y se devuelven como cadenas de dos decimales. La moneda está limitada
+a `USD`, que es la moneda implementada por Stripe. `enableDiscounts` se guarda
+como ajuste; no crea por sí solo reglas de cupones o descuentos.
+
+`POST /api/v1/admin/demo/reset` requiere el cuerpo `{"confirm":"RESET_DEMO"}`,
+rol `ADMIN` y CSRF. Está deshabilitado por defecto. Solo funciona con
+`DEMO_RESET_ENABLED=true`, `NODE_ENV=development|test`, la base PostgreSQL real
+llamada exactamente `minted_demo` o `minted_test`, y sin `STRIPE_SECRET_KEY` ni
+`STRIPE_WEBHOOK_SECRET`. El nombre se verifica mediante `current_database()`.
+El reset elimina órdenes, eventos, carritos, clientes y otros datos demo,
+preserva administradores y sus sesiones, y restaura catálogo y ajustes desde el
+seed backend; **no recrea las órdenes ni los clientes mock del frontend**. La
+operación es transaccional y rechaza bloqueos ocupados con `NOWAIT`. Usa una
+base de demostración aislada y no la conectes a una pasarela real.
