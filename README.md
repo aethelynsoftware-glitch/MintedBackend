@@ -707,18 +707,9 @@ base de demostración aislada y no la conectes a una pasarela real.
 
    | Cron | Comando en el contenedor | Función |
    | --- | --- | --- |
-   | `* * * * *` | `node dist/src/outbox-worker.js` | Despachar hasta 10 correos pendientes. |
-   | `*/5 * * * *` | `node dist/src/refund-worker.js` | Reintentar y conciliar reembolsos pendientes. |
-   | `* * * * *` | Véase comando de expiración abajo | Liberar hasta 100 órdenes vencidas. |
-
-   Los scripts `mail:dispatch` y `payments:refunds` en `package.json` apuntan a
-   `dist/` y no coinciden con el layout compilado `dist/src/`; usa las rutas de
-   la tabla hasta corregirlos. No hay ejecutable de expiración empaquetado; con
-   el layout actual, el comando para ese job es:
-
-   ```sh
-   node -e 'const {NestFactory}=require("@nestjs/core");const {AppModule}=require("./dist/src/app.module.js");const {OrderExpirationService}=require("./dist/src/orders/order-expiration.service.js");(async()=>{const app=await NestFactory.createApplicationContext(AppModule,{logger:false});try{await app.get(OrderExpirationService).expireDueOrders(100)}finally{await app.close()}})().catch(()=>{process.stderr.write("expiration failed\n");process.exitCode=1})'
-   ```
+   | `* * * * *` | `npm run mail:dispatch` | Despachar hasta 10 correos pendientes. |
+   | `*/5 * * * *` | `npm run payments:refunds` | Reintentar y conciliar reembolsos pendientes. |
+   | `* * * * *` | `npm run orders:expire` | Liberar hasta 100 órdenes vencidas. |
 
    Coolify ejecuta cada comando en el contenedor elegido y usa la zona horaria
    del servidor. Verifica manualmente cada tarea en un entorno aislado y su

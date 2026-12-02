@@ -24,8 +24,9 @@
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "NODE_OPTIONS=\"$NODE_OPTIONS --experimental-vm-modules\" jest --config ./test/jest-e2e.json",
-    "mail:dispatch": "node dist/outbox-worker.js",
-    "payments:refunds": "node dist/refund-worker.js"
+    "mail:dispatch": "node dist/src/outbox-worker.js",
+    "payments:refunds": "node dist/src/refund-worker.js",
+    "orders:expire": "node dist/src/expiration-worker.js"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",
