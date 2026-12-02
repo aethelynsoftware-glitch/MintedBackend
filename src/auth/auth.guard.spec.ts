@@ -37,6 +37,7 @@ describe('authorization guards', () => {
       userId: '00000000-0000-4000-8000-000000000001',
       email: 'person@example.com',
       role: 'ADMIN',
+      familyId: '00000000-0000-4000-8000-000000000002',
     });
   });
 
@@ -66,5 +67,16 @@ describe('authorization guards', () => {
     getAllAndOverride.mockReturnValue(['ADMIN']);
     const rolesGuard = new RolesGuard(reflector);
     expect(() => rolesGuard.canActivate(context)).toThrow(ForbiddenException);
+  });
+  it('rejects signed tokens without a valid session family claim', async () => {
+    verifyAsync.mockResolvedValue({
+      userId: '00000000-0000-4000-8000-000000000001',
+      email: 'person@example.com',
+      role: 'ADMIN',
+    });
+    await expect(jwtGuard.canActivate(context)).rejects.toThrow(
+      UnauthorizedException,
+    );
+    expect(findUnique).not.toHaveBeenCalled();
   });
 });

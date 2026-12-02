@@ -6,7 +6,7 @@ import { CsrfService } from './csrf.service';
 
 type RequestWithCookies = Omit<Request, 'cookies'> & {
   cookies?: Record<string, unknown>;
-  user?: { id: string };
+  user?: { id: string; familyId: string };
 };
 
 @Injectable()
@@ -35,27 +35,27 @@ export class CsrfGuard implements CanActivate {
     const usesPreAuthenticationCsrf =
       request.path.endsWith('/auth/login') ||
       request.path.endsWith('/auth/register');
-    const requiresSessionBinding =
-      !usesPreAuthenticationCsrf &&
-      (request.path.endsWith('/auth/refresh') ||
-        request.path.endsWith('/auth/logout') ||
-        request.user !== undefined);
-
-    if (requiresSessionBinding) {
+    const isRefreshOrLogout =
+      request.path.endsWith('/auth/refresh') ||
+      request.path.endsWith('/auth/logout');
+    const validPreAuth = this.csrfService.isValid(
+      typeof cookieToken === 'string' ? cookieToken : undefined,
+      headerToken,
+      null,
+    );
+    if (isRefreshOrLogout || (usesPreAuthenticationCsrf && !validPreAuth)) {
       const refreshToken = request.cookies?.['minted_refresh'];
-      if (typeof refreshToken !== 'string') {
-        return false;
-      }
-
+      if (typeof refreshToken !== 'string') return false;
       const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
       const token = await this.prisma.refreshToken.findUnique({
         where: { tokenHash },
         select: { familyId: true },
       });
-      if (!token) {
-        return false;
-      }
+      if (!token) return false;
       expectedFamilyId = token.familyId;
+    } else if (!usesPreAuthenticationCsrf && request.user) {
+      if (!request.user.familyId) return false;
+      expectedFamilyId = request.user.familyId;
     }
 
     return this.csrfService.isValid(

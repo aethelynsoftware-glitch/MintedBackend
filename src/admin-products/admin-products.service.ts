@@ -12,6 +12,7 @@ import {
   CreateProductDto,
   InventoryListDto,
   StockDto,
+  SpecificationsDto,
   UpdateProductDto,
   VariantDto,
 } from './admin-products.dto';
@@ -123,6 +124,14 @@ export class AdminProductsService {
       },
     };
   }
+  private specifications(input: SpecificationsDto): Prisma.InputJsonObject {
+    this.rejectNulls(input);
+    return {
+      ...(input.materials !== undefined ? { materials: input.materials } : {}),
+      ...(input.care !== undefined ? { care: input.care } : {}),
+      ...(input.shipping !== undefined ? { shipping: input.shipping } : {}),
+    };
+  }
   async create(dto: CreateProductDto) {
     this.rejectNulls(dto, ['compareAtPrice', 'badge', 'style']);
     for (const v of dto.variants) this.rejectNulls(v);
@@ -150,6 +159,9 @@ export class AdminProductsService {
             name: dto.name,
             slug: dto.slug,
             description: dto.description,
+            ...(dto.specifications !== undefined
+              ? { specifications: this.specifications(dto.specifications) }
+              : {}),
             price,
             compareAtPrice,
             badge: dto.badge,
@@ -196,7 +208,7 @@ export class AdminProductsService {
               ? null
               : new Prisma.Decimal(dto.compareAtPrice);
         this.assertPrice(price, compareAtPrice);
-        const { images, ...fields } = dto;
+        const { images, specifications, ...fields } = dto;
         if (images !== undefined) {
           await tx.productImage.deleteMany({ where: { productId: id } });
           if (images.length)
@@ -206,7 +218,14 @@ export class AdminProductsService {
         }
         return tx.product.update({
           where: { id },
-          data: { ...fields, price, compareAtPrice },
+          data: {
+            ...fields,
+            price,
+            compareAtPrice,
+            ...(specifications !== undefined
+              ? { specifications: this.specifications(specifications) }
+              : {}),
+          },
           include: { variants: true, images: true },
         });
       }),

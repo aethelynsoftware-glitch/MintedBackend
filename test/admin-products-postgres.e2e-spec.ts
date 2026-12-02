@@ -106,6 +106,11 @@ describe('Admin catalog (real PostgreSQL e2e)', () => {
       name: `${prefix} shirt`,
       slug: prefix,
       description: 'Shirt',
+      specifications: {
+        materials: 'Cotton',
+        care: 'Cold wash',
+        shipping: 'Three days',
+      },
       price: '20.00',
       compareAtPrice: '30.00',
       badge: 'Nuevo',
@@ -151,6 +156,26 @@ describe('Admin catalog (real PostgreSQL e2e)', () => {
       .set('X-CSRF-Token', admin.csrf)
       .send(body)
       .expect(201);
+    const detail = await request(app.getHttpServer())
+      .get(`/api/v1/products/${prefix}`)
+      .expect(200);
+    expect(detail.body).toMatchObject({
+      specifications: {
+        materials: 'Cotton',
+        care: 'Cold wash',
+        shipping: 'Three days',
+      },
+    });
+    await admin.agent
+      .put(`/api/v1/admin/products/${(created.body as { id: string }).id}`)
+      .set('X-CSRF-Token', admin.csrf)
+      .send({ specifications: { unknown: 'x' } })
+      .expect(400);
+    await admin.agent
+      .put(`/api/v1/admin/products/${(created.body as { id: string }).id}`)
+      .set('X-CSRF-Token', admin.csrf)
+      .send({ specifications: { care: null } })
+      .expect(400);
     const product = created.body as {
       id: string;
       variants: Array<{ id: string }>;
@@ -829,6 +854,12 @@ describe('Admin catalog (real PostgreSQL e2e)', () => {
         'SELECT count(*)::text AS count FROM products',
       );
       expect(Number(seeded.rows[0]!.count)).toBe(catalog.length);
+      const specs = await db.query<{ specifications: { materials: string } }>(
+        'SELECT specifications FROM products LIMIT 1',
+      );
+      expect(specs.rows[0]!.specifications.materials).toBe(
+        '100% Algodón Premium Peinado',
+      );
       expect(
         (
           await db.query<{ count: string }>(

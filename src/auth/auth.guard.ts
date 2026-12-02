@@ -14,6 +14,7 @@ export interface AuthenticatedUser {
   id: string;
   email: string;
   role: 'CUSTOMER' | 'ADMIN';
+  familyId: string;
 }
 
 export type AuthenticatedRequest = Omit<Request, 'cookies'> & {
@@ -62,6 +63,10 @@ export class JwtAuthGuard implements CanActivate {
     if (
       typeof payload.userId !== 'string' ||
       typeof payload.email !== 'string' ||
+      typeof payload.familyId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        payload.familyId,
+      ) ||
       (payload.role !== 'CUSTOMER' && payload.role !== 'ADMIN')
     ) {
       return this.rejectUnauthenticated(isOptional);
@@ -75,7 +80,7 @@ export class JwtAuthGuard implements CanActivate {
       return this.rejectUnauthenticated(isOptional);
     }
 
-    request.user = user;
+    request.user = { ...user, familyId: payload.familyId };
     return true;
   }
 

@@ -101,6 +101,23 @@ describe('PostgreSQL CHECK constraints', () => {
     }
   }
 
+  it.each(['[]', '{"materials":1}', '{"other":"x"}', '{"care":null}'])(
+    'rejects invalid product specifications %s',
+    async (json) => {
+      await expectCheckViolation(
+        'UPDATE products SET specifications=$2::jsonb WHERE id=$1',
+        [productId, json],
+      );
+    },
+  );
+
+  it('rejects oversized product specification values', async () => {
+    await expectCheckViolation(
+      'UPDATE products SET specifications=$2::jsonb WHERE id=$1',
+      [productId, JSON.stringify({ materials: 'x'.repeat(2001) })],
+    );
+  });
+
   it('rejects negative stock', async () => {
     await expectCheckViolation(
       `UPDATE product_variants

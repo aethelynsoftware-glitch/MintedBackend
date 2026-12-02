@@ -50,6 +50,7 @@ describe('AppController (e2e)', () => {
     refresh: jest.fn().mockResolvedValue(session),
     logout: jest.fn().mockResolvedValue(undefined),
     getCurrentUser: jest.fn().mockResolvedValue(session.user),
+    activeRefreshFamily: jest.fn().mockResolvedValue(undefined),
   };
 
   function getCsrfToken(body: unknown): string {
@@ -135,7 +136,24 @@ describe('AppController (e2e)', () => {
 
     expect(getResponseUser(response.body as unknown)).toEqual(session.user);
     const cookies = response.headers['set-cookie'] as string[];
-    expect(cookies).toHaveLength(3);
+    expect(cookies).toHaveLength(4);
+    expect(
+      cookies.find((cookie) => cookie.startsWith('minted_csrf=')),
+    ).toContain('Max-Age=604800');
+    expect(
+      cookies.some(
+        (cookie) =>
+          cookie.startsWith('minted_refresh=test-refresh-token;') &&
+          cookie.includes('Path=/api/v1/auth'),
+      ),
+    ).toBe(true);
+    expect(
+      cookies.some(
+        (cookie) =>
+          cookie.startsWith('minted_refresh=;') &&
+          cookie.includes('Path=/api/v1;'),
+      ),
+    ).toBe(true);
     for (const cookie of cookies.filter(
       (value) => !value.startsWith('minted_csrf='),
     )) {
@@ -243,7 +261,7 @@ describe('AppController (e2e)', () => {
     expect(authService.refresh).toHaveBeenCalledWith('old-refresh-token');
     expect(getResponseUser(response.body as unknown)).toEqual(session.user);
     expect(getCsrfToken(response.body as unknown).length).toBeGreaterThan(0);
-    expect(response.headers['set-cookie']).toHaveLength(3);
+    expect(response.headers['set-cookie']).toHaveLength(4);
   });
 
   it('revokes refresh on logout and clears session cookies', async () => {
@@ -270,7 +288,7 @@ describe('AppController (e2e)', () => {
 
     expect(authService.logout).toHaveBeenCalledWith('old-refresh-token');
     const clearedCookies = response.headers['set-cookie'] as string[];
-    expect(clearedCookies).toHaveLength(3);
+    expect(clearedCookies).toHaveLength(4);
     expect(clearedCookies.join(';')).toContain(
       'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
     );
@@ -282,6 +300,7 @@ describe('AppController (e2e)', () => {
       userId: session.user.id,
       email: session.user.email,
       role: session.user.role,
+      familyId: session.familyId,
     });
 
     const response = await request(app.getHttpServer())

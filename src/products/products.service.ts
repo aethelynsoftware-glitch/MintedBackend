@@ -48,6 +48,7 @@ export interface ProductDetailResponse {
   name: string;
   slug: string;
   description: string;
+  specifications: Prisma.JsonValue;
   price: string;
   compareAtPrice: string | null;
   badge: string | null;
@@ -107,6 +108,7 @@ export class ProductsService {
         name: true,
         slug: true,
         description: true,
+        specifications: true,
         price: true,
         compareAtPrice: true,
         badge: true,
@@ -201,6 +203,7 @@ export class ProductsService {
       name: product.name,
       slug: product.slug,
       description: product.description,
+      specifications: product.specifications,
       price: product.price.toFixed(2),
       compareAtPrice: product.compareAtPrice?.toFixed(2) ?? null,
       badge: product.badge ? BADGE_LABELS[product.badge] : null,

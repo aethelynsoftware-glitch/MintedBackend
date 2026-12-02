@@ -218,6 +218,12 @@ export async function seedCatalog(tx: Prisma.TransactionClient): Promise<void> {
         name: item.name,
         slug: item.slug,
         description: item.description,
+        specifications: {
+          materials: '100% Algodón Premium Peinado',
+          care: 'Lavar a máquina en agua fría. No usar blanqueador. Secar al aire.',
+          shipping:
+            'Envío gratis en compras superiores a $100. Entrega en 3-5 días hábiles.',
+        },
         price: new Prisma.Decimal(item.price),
         badge: item.badge,
         ratingCache: new Prisma.Decimal(item.rating),
@@ -229,6 +235,12 @@ export async function seedCatalog(tx: Prisma.TransactionClient): Promise<void> {
         sku: item.sku,
         name: item.name,
         description: item.description,
+        specifications: {
+          materials: '100% Algodón Premium Peinado',
+          care: 'Lavar a máquina en agua fría. No usar blanqueador. Secar al aire.',
+          shipping:
+            'Envío gratis en compras superiores a $100. Entrega en 3-5 días hábiles.',
+        },
         price: new Prisma.Decimal(item.price),
         badge: item.badge,
         ratingCache: new Prisma.Decimal(item.rating),

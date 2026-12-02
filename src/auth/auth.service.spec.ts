@@ -36,6 +36,7 @@ describe('AuthService', () => {
   const findFirst = jest.fn();
   const updateUser = jest.fn();
   const prisma = {
+    refreshToken: transaction.refreshToken,
     user: {
       create: createUser,
       findFirst,
@@ -91,6 +92,7 @@ describe('AuthService', () => {
       userId: user.id,
       email: user.email,
       role: user.role,
+      familyId: result.familyId,
     });
   });
 
@@ -291,5 +293,36 @@ describe('AuthService', () => {
     expect(calls[1][0].data.revokedAt).toBeInstanceOf(Date);
     expect(transactionCommitted).toHaveBeenCalledTimes(1);
     expect(transaction.refreshToken.create).not.toHaveBeenCalled();
+  });
+  it('only recovers a CSRF family from a valid unrevoked refresh token', async () => {
+    const familyId = '00000000-0000-4000-8000-000000000002';
+    await expect(
+      service.activeRefreshFamily(undefined),
+    ).resolves.toBeUndefined();
+    expect(transaction.refreshToken.findUnique).not.toHaveBeenCalled();
+    transaction.refreshToken.findUnique.mockResolvedValueOnce({
+      familyId,
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60000),
+    });
+    await expect(service.activeRefreshFamily('refresh')).resolves.toBe(
+      familyId,
+    );
+    transaction.refreshToken.findUnique.mockResolvedValueOnce({
+      familyId,
+      revokedAt: new Date(),
+      expiresAt: new Date(Date.now() + 60000),
+    });
+    await expect(
+      service.activeRefreshFamily('refresh'),
+    ).resolves.toBeUndefined();
+    transaction.refreshToken.findUnique.mockResolvedValueOnce({
+      familyId,
+      revokedAt: null,
+      expiresAt: new Date(Date.now() - 1000),
+    });
+    await expect(
+      service.activeRefreshFamily('refresh'),
+    ).resolves.toBeUndefined();
   });
 });

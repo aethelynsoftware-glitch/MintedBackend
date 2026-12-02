@@ -102,6 +102,7 @@ model Product {
   name              String        @db.VarChar(160)
   slug              String        @unique @db.VarChar(180)
   description       String        @db.Text
+  specifications    Json          @default("{}") @db.JsonB
   price             Decimal       @db.Decimal(10, 2)
   compareAtPrice    Decimal?      @map("compare_at_price") @db.Decimal(10, 2)
   badge             ProductBadge?

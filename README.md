@@ -180,35 +180,40 @@ the migrated database and the migration history to `prisma/schema.prisma`
 produced an empty migration, so no new index migration is needed and no
 functional or partial index is proposed for deletion.
 
-Fabric specifications remain a registered debt. `mockData.ts` has no
-`specifications` field: the frontend `ProductPage.tsx` hardcodes
-`materials`, `care`, and `shipping`, while HU-004 requires specifications in
-the detail response. Plan: before Commit 16 add a new migration with
-`products.specifications jsonb NOT NULL DEFAULT '{}'::jsonb`, define a
-validated server-side contract for those keys, seed the demo values, expose the
-field in `GET /api/v1/products/:slugOrId`, and consume it in the Commit 16
-frontend client.
+Product detail returns `specifications`, a JSON object with optional string
+fields `materials`, `care`, and `shipping` (maximum 2,000 characters each).
+The database rejects unknown keys, non-string values and non-object values;
+existing products default to `{}`. Admin product creation and update accept the
+same object and replace the whole object on update. Demo seed descriptions are
+examples from the frontend mock, not verified material or shipping claims.
 
-The current detail endpoint therefore returns the free-form description only
-until that migration exists.
+The global CSRF guard requires a valid token on unsafe HTTP methods. Access
+and CSRF cookies use `Path=/api/v1`; the refresh cookie uses
+`Path=/api/v1/auth`. Session-bound CSRF cookies last seven days, matching the refresh lifetime;
+pre-authentication CSRF cookies last 15 minutes. `GET /auth/csrf` also recovers
+a family-bound token when a valid refresh cookie is present, even if the access
+token expired. Access JWTs contain the signed
+session `familyId`, which
+binds authenticated mutation CSRF tokens without sending refresh cookies to
+cart, orders or admin routes. Refresh and logout instead bind CSRF to the
+presented refresh token's database family. Login/register accept a pre-auth
+CSRF token or a token bound to the presented refresh family. On login, registration and refresh, the old broad-path refresh cookie is
+cleared; logout clears both paths. Existing access tokens without `familyId`
+are rejected until the client refreshes or signs in again.
 
-The global CSRF guard requires a valid token on every unsafe HTTP method.
-Login and registration are explicit pre-authentication CSRF cases; refresh,
-logout, and authenticated mutations require a token bound to the refresh
-family. The global throttler covers all endpoints (100 requests per minute by
-default); login and registration override this with five per minute. The
-`minted_csrf` cookie is scoped to `/api/v1` (not only `/api/v1/auth`) so the
-double-submit token can also protect cart mutations. `minted_access` and
-`minted_refresh` are also scoped to `/api/v1`: `OptionalAuth` must see the
-access cookie on `/cart`, and `CsrfGuard` must see the refresh cookie to bind
-authenticated cart mutations to the refresh family. Keeping them under
-`/api/v1/auth` made real browsers look anonymous on the cart and caused 403.
+### Contrato para la futura integración frontend
 
-**Registered debt (before Commit 16):** move `minted_refresh` back to
-`Path=/api/v1/auth`, so refresh tokens are not sent on every API request. The
-double-submit CSRF token for authenticated mutations must then be bound to a
-`familyId` claim in the access token rather than the refresh cookie, preserving
-CSRF protection after the path change.
+The frontend repository is unchanged. Use a same-origin `/api` proxy or
+same-site subdomains and configure the exact `CORS_ORIGIN`; cross-site cookies
+with `SameSite=Lax` are not a supported general solution. Send requests with
+`credentials: 'include'`, obtain `GET /api/v1/auth/csrf` before login/register
+or guest mutations, and submit its value as `X-CSRF-Token`. After login,
+registration or refresh, use the replacement CSRF value from that response.
+Serialize refresh calls and handle `refresh_in_progress`; do not place access,
+refresh or guest order tokens in URLs or logs. Consume product detail
+`specifications` as optional fields rather than hardcoded fabric/shipping text.
+A guest order token is returned only on initial creation; a replay does not
+reissue it, so the client must retain it securely for order reads.
 
 ## Carrito
 

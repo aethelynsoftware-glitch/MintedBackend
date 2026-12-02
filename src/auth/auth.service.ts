@@ -210,11 +210,24 @@ export class AuthService {
     }
 
     return {
-      ...(await this.signAccessToken(result.user)),
+      ...(await this.signAccessToken(result.user, result.familyId)),
       refreshToken: result.refreshToken,
       familyId: result.familyId,
       user: result.user,
     };
+  }
+
+  async activeRefreshFamily(
+    rawToken: string | undefined,
+  ): Promise<string | undefined> {
+    if (!rawToken) return undefined;
+    const token = await this.prisma.refreshToken.findUnique({
+      where: { tokenHash: this.hashToken(rawToken) },
+      select: { familyId: true, revokedAt: true, expiresAt: true },
+    });
+    return token && !token.revokedAt && token.expiresAt > new Date()
+      ? token.familyId
+      : undefined;
   }
 
   async logout(rawToken: string | undefined): Promise<void> {
@@ -267,7 +280,7 @@ export class AuthService {
     );
 
     return {
-      ...(await this.signAccessToken(user)),
+      ...(await this.signAccessToken(user, familyId)),
       refreshToken: refresh.raw,
       familyId,
       user,
@@ -276,12 +289,14 @@ export class AuthService {
 
   private async signAccessToken(
     user: PublicUser,
+    familyId: string,
   ): Promise<{ accessToken: string }> {
     return {
       accessToken: await this.jwtService.signAsync({
         userId: user.id,
         email: user.email,
         role: user.role,
+        familyId,
       }),
     };
   }

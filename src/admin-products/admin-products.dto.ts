@@ -7,6 +7,7 @@ import {
   IsIn,
   IsInt,
   IsOptional,
+  IsObject,
   IsString,
   IsUUID,
   Matches,
@@ -17,6 +18,11 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+export class SpecificationsDto {
+  @IsOptional() @IsString() @MaxLength(2000) materials?: string;
+  @IsOptional() @IsString() @MaxLength(2000) care?: string;
+  @IsOptional() @IsString() @MaxLength(2000) shipping?: string;
+}
 export class VariantDto {
   @IsString() @MinLength(1) @MaxLength(64) sku!: string;
   @IsString() @Matches(/^[A-Za-z0-9./-]{1,16}$/) size!: string;
@@ -39,6 +45,11 @@ export class CreateProductDto {
   @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
   slug!: string;
   @IsString() @MinLength(1) @MaxLength(10000) description!: string;
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => SpecificationsDto)
+  specifications?: SpecificationsDto;
   @IsString() @Matches(/^(?:0|[1-9]\d{0,7})(?:\.\d{1,2})?$/) price!: string;
   @IsOptional()
   @IsString()
@@ -86,6 +97,11 @@ export class UpdateProductDto {
   @MinLength(1)
   @MaxLength(10000)
   description?: string;
+  @IsOptional()
+  @IsObject()
+  @ValidateNested()
+  @Type(() => SpecificationsDto)
+  specifications?: SpecificationsDto;
   @IsOptional()
   @IsString()
   @Matches(/^(?:0|[1-9]\d{0,7})(?:\.\d{1,2})?$/)

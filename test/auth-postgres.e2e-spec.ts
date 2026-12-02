@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Controller, Get, INestApplication, Post } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { CsrfService } from '../src/auth/csrf.service';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { Client } from 'pg';
@@ -189,6 +190,27 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     expect(dbTokensRes.rows[0].revoked_at).toBeNull();
     registrationRefreshCookie = refreshCookie;
     registrationFamilyId = dbTokensRes.rows[0].family_id;
+    expect(
+      cookies.some(
+        (cookie) =>
+          cookie.startsWith('minted_refresh=') &&
+          cookie.includes('Path=/api/v1/auth') &&
+          !cookie.startsWith('minted_refresh=;'),
+      ),
+    ).toBe(true);
+    expect(
+      cookies.some(
+        (cookie) =>
+          cookie.startsWith('minted_refresh=;') &&
+          cookie.includes('Path=/api/v1;'),
+      ),
+    ).toBe(true);
+    const tokenClaims = app
+      .get(JwtService)
+      .decode<{ familyId: string }>(
+        accessCookie.slice('minted_access='.length),
+      );
+    expect(tokenClaims.familyId).toBe(registrationFamilyId);
     const responseBody = res.body as ApiResponse;
     registrationSessionCsrfToken = responseBody.csrfToken!;
     registrationSessionCsrfCookie = cookies
@@ -239,6 +261,30 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     );
     expect(loginToken.rowCount).toBe(1);
     loginFamilyId = loginToken.rows[0].family_id;
+  });
+
+  it('recovers a family-bound CSRF token using only the refresh cookie', async () => {
+    const result = await request(app.getHttpServer())
+      .get('/api/v1/auth/csrf')
+      .set('Cookie', refreshCookie)
+      .expect(200);
+    const csrf = (result.body as ApiResponse).csrfToken!;
+    const cookies = result.headers['set-cookie'] as string[];
+    expect(
+      cookies.find((cookie) => cookie.startsWith('minted_csrf=')),
+    ).toContain('Max-Age=604800');
+    expect(app.get(CsrfService).isValid(csrf, csrf, loginFamilyId)).toBe(true);
+    expect(result.headers['cache-control']).toBe('private, no-store');
+    const csrfCookie = cookies
+      .find((cookie) => cookie.startsWith('minted_csrf='))!
+      .split(';')[0];
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .set('X-Forwarded-For', '198.51.100.201')
+      .set('Cookie', `${refreshCookie}; ${csrfCookie}`)
+      .set('X-CSRF-Token', csrf)
+      .send({ email: testUser.email, password: testUser.password })
+      .expect(200);
   });
 
   it('rejects invalid password with generic 401', async () => {
@@ -418,7 +464,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
       .set('X-CSRF-Token', registrationSessionCsrfToken)
       .expect(204);
 
-    expect(response.headers['set-cookie']).toHaveLength(3);
+    expect(response.headers['set-cookie']).toHaveLength(4);
     const loggedOutFamily = await pgClient.query<DbRefreshTokenRow>(
       'SELECT id, token_hash, family_id, expires_at, revoked_at, replaced_by_id FROM refresh_tokens WHERE family_id = $1',
       [registrationFamilyId],
@@ -502,17 +548,16 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     const adminPostUrl = `${url}`;
     await request(app.getHttpServer())
       .post(adminPostUrl)
-      .set(
-        'Cookie',
-        `${accessCookie}; ${loginSessionCsrfCookie}; ${refreshCookie}`,
-      )
+      .set('Cookie', `${accessCookie}; ${registrationSessionCsrfCookie}`)
+      .set('X-CSRF-Token', registrationSessionCsrfToken)
       .expect(403);
     await request(app.getHttpServer())
       .post(adminPostUrl)
-      .set(
-        'Cookie',
-        `${accessCookie}; ${loginSessionCsrfCookie}; ${refreshCookie}`,
-      )
+      .set('Cookie', `${accessCookie}; ${loginSessionCsrfCookie}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .post(adminPostUrl)
+      .set('Cookie', `${accessCookie}; ${loginSessionCsrfCookie}`)
       .set('X-CSRF-Token', loginSessionCsrfToken)
       .expect(201)
       .expect({ role: 'ADMIN' });

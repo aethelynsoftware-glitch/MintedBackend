@@ -13,7 +13,7 @@ import { CartService } from '../cart/cart.service';
 import { CART_COOKIE_NAME, clearCartCookieOptions } from '../cart/cart-cookie';
 import { validateEnvironment } from '../config/env.validation';
 import type { AuthenticatedRequest } from './auth.guard';
-import { Public } from './auth.decorators';
+import { OptionalAuth, Public } from './auth.decorators';
 import { AuthService, AuthSession } from './auth.service';
 import { CsrfService } from './csrf.service';
 import { LoginDto } from './dto/login.dto';
@@ -23,6 +23,7 @@ import { Body } from '@nestjs/common';
 // El carrito y el login comparten el ámbito /api/v1: así el navegador envía
 // access, refresh, CSRF y cart_session_id a todas las rutas que los necesitan.
 const AUTH_COOKIE_PATH = '/api/v1';
+const REFRESH_COOKIE_PATH = '/api/v1/auth';
 const CSRF_COOKIE_PATH = '/api/v1';
 
 type RequestWithCookies = Omit<Request, 'cookies'> & {
@@ -40,10 +41,23 @@ export class AuthController {
   ) {}
 
   @Get('csrf')
-  @Public()
-  getCsrfToken(@Res({ passthrough: true }) response: Response) {
-    const csrfToken = this.csrfService.createToken();
-    response.cookie('minted_csrf', csrfToken, this.csrfCookieOptions());
+  @OptionalAuth()
+  async getCsrfToken(
+    @Req() request: AuthenticatedRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const familyId =
+      request.user?.familyId ??
+      (await this.authService.activeRefreshFamily(
+        this.getCookie(request, 'minted_refresh'),
+      ));
+    const csrfToken = this.csrfService.createToken(familyId ?? null);
+    response.cookie(
+      'minted_csrf',
+      csrfToken,
+      this.csrfCookieOptions(familyId !== undefined),
+    );
+    response.setHeader('Cache-Control', 'private, no-store');
     return { csrfToken };
   }
 
@@ -141,11 +155,16 @@ export class AuthController {
     });
     response.cookie('minted_refresh', session.refreshToken, {
       ...cookieSettings,
+      path: REFRESH_COOKIE_PATH,
       httpOnly: true,
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
+    response.clearCookie('minted_refresh', {
+      ...cookieSettings,
+      httpOnly: true,
+    });
     const csrfToken = this.csrfService.createToken(session.familyId);
-    response.cookie('minted_csrf', csrfToken, this.csrfCookieOptions());
+    response.cookie('minted_csrf', csrfToken, this.csrfCookieOptions(true));
     return csrfToken;
   }
 
@@ -159,6 +178,11 @@ export class AuthController {
         : {}),
     };
     response.clearCookie('minted_access', { ...settings, httpOnly: true });
+    response.clearCookie('minted_refresh', {
+      ...settings,
+      path: REFRESH_COOKIE_PATH,
+      httpOnly: true,
+    });
     response.clearCookie('minted_refresh', { ...settings, httpOnly: true });
     response.clearCookie('minted_csrf', {
       ...settings,
@@ -167,20 +191,23 @@ export class AuthController {
     });
   }
 
-  private csrfCookieOptions() {
+  private csrfCookieOptions(sessionBound = false) {
     return {
       httpOnly: false,
       secure: this.environment.NODE_ENV !== 'development',
       sameSite: 'lax' as const,
       path: CSRF_COOKIE_PATH,
-      maxAge: 15 * 60 * 1000,
+      maxAge: sessionBound ? 7 * 24 * 60 * 60 * 1000 : 15 * 60 * 1000,
       ...(this.environment.COOKIE_DOMAIN
         ? { domain: this.environment.COOKIE_DOMAIN }
         : {}),
     };
   }
 
-  private getCookie(request: Request, name: string): string | undefined {
+  private getCookie(
+    request: Request | AuthenticatedRequest,
+    name: string,
+  ): string | undefined {
     const cookie = (request as RequestWithCookies).cookies?.[name];
     return typeof cookie === 'string' ? cookie : undefined;
   }

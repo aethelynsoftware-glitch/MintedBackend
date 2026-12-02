@@ -256,7 +256,7 @@ describe('Product detail (real PostgreSQL e2e)', () => {
   ): Promise<string> {
     const email = `${fixtureEmailPrefix}-${roleClaim.toLowerCase()}@example.test`;
     const token = await jwtService.signAsync(
-      { userId, email, role: roleClaim },
+      { userId, email, role: roleClaim, familyId: randomUUID() },
       expiresIn ? { expiresIn } : undefined,
     );
     return `minted_access=${token}`;
@@ -401,6 +401,7 @@ describe('Product detail (real PostgreSQL e2e)', () => {
       userId: randomUUID(),
       email: `${fixtureEmailPrefix}-deleted@example.test`,
       role: 'ADMIN',
+      familyId: randomUUID(),
     });
     const response = await request(app.getHttpServer())
       .get(`/api/v1/products/${activeProduct.slug}`)
