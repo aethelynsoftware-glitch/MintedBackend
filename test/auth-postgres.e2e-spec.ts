@@ -1,3 +1,4 @@
+import { requireValue, responseCookies } from './type-helpers';
 import 'dotenv/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Controller, Get, INestApplication, Post } from '@nestjs/common';
@@ -131,8 +132,8 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     expect(res.body).toHaveProperty('csrfToken');
     const body = res.body as ApiResponse;
     csrfToken = body.csrfToken!;
-    const cookies = res.headers['set-cookie'] as string[];
-    csrfCookie = cookies[0].split(';')[0];
+    const cookies = responseCookies(res.headers);
+    csrfCookie = requireValue(cookies[0]).split(';')[0]!;
     expect(csrfCookie).toContain('minted_csrf=');
   });
 
@@ -161,13 +162,13 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
       role: 'CUSTOMER',
     });
 
-    const cookies = res.headers['set-cookie'] as string[];
+    const cookies = responseCookies(res.headers);
     accessCookie = cookies
       .find((c) => c.startsWith('minted_access='))!
-      .split(';')[0];
+      .split(';')[0]!;
     refreshCookie = cookies
       .find((c) => c.startsWith('minted_refresh='))!
-      .split(';')[0];
+      .split(';')[0]!;
     expect(accessCookie).toBeDefined();
     expect(refreshCookie).toBeDefined();
 
@@ -176,20 +177,22 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
       [testUser.email],
     );
     expect(dbUserRes.rowCount).toBe(1);
-    expect(dbUserRes.rows[0].password_hash).toMatch(/^\$argon2id\$/);
+    expect(requireValue(dbUserRes.rows[0]).password_hash).toMatch(
+      /^\$argon2id\$/,
+    );
 
     const dbTokensRes = await pgClient.query<DbRefreshTokenRow>(
       'SELECT id, token_hash, family_id, expires_at, revoked_at FROM refresh_tokens WHERE user_id = $1',
-      [dbUserRes.rows[0].id],
+      [requireValue(dbUserRes.rows[0]).id],
     );
     expect(dbTokensRes.rowCount).toBe(1);
     const rawRefreshToken = refreshCookie.slice('minted_refresh='.length);
-    expect(dbTokensRes.rows[0].token_hash).toBe(
+    expect(requireValue(dbTokensRes.rows[0]).token_hash).toBe(
       createHash('sha256').update(rawRefreshToken).digest('hex'),
     );
-    expect(dbTokensRes.rows[0].revoked_at).toBeNull();
+    expect(requireValue(dbTokensRes.rows[0]).revoked_at).toBeNull();
     registrationRefreshCookie = refreshCookie;
-    registrationFamilyId = dbTokensRes.rows[0].family_id;
+    registrationFamilyId = requireValue(dbTokensRes.rows[0]).family_id;
     expect(
       cookies.some(
         (cookie) =>
@@ -215,7 +218,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     registrationSessionCsrfToken = responseBody.csrfToken!;
     registrationSessionCsrfCookie = cookies
       .find((cookie) => cookie.startsWith('minted_csrf='))!
-      .split(';')[0];
+      .split(';')[0]!;
   });
 
   it('rejects duplicate registration with 409 Conflict', async () => {
@@ -243,16 +246,16 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     expect(body.user).not.toHaveProperty('passwordHash');
     loginSessionCsrfToken = (res.body as ApiResponse).csrfToken!;
 
-    const cookies = res.headers['set-cookie'] as string[];
+    const cookies = responseCookies(res.headers);
     loginSessionCsrfCookie = cookies
       .find((c) => c.startsWith('minted_csrf='))!
-      .split(';')[0];
+      .split(';')[0]!;
     accessCookie = cookies
       .find((c) => c.startsWith('minted_access='))!
-      .split(';')[0];
+      .split(';')[0]!;
     refreshCookie = cookies
       .find((c) => c.startsWith('minted_refresh='))!
-      .split(';')[0];
+      .split(';')[0]!;
 
     const rawRefreshToken = refreshCookie.slice('minted_refresh='.length);
     const loginToken = await pgClient.query<DbRefreshTokenRow>(
@@ -260,7 +263,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
       [createHash('sha256').update(rawRefreshToken).digest('hex')],
     );
     expect(loginToken.rowCount).toBe(1);
-    loginFamilyId = loginToken.rows[0].family_id;
+    loginFamilyId = requireValue(loginToken.rows[0]).family_id;
   });
 
   it('recovers a family-bound CSRF token using only the refresh cookie', async () => {
@@ -269,7 +272,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
       .set('Cookie', refreshCookie)
       .expect(200);
     const csrf = (result.body as ApiResponse).csrfToken!;
-    const cookies = result.headers['set-cookie'] as string[];
+    const cookies = responseCookies(result.headers);
     expect(
       cookies.find((cookie) => cookie.startsWith('minted_csrf=')),
     ).toContain('Max-Age=604800');
@@ -277,7 +280,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     expect(result.headers['cache-control']).toBe('private, no-store');
     const csrfCookie = cookies
       .find((cookie) => cookie.startsWith('minted_csrf='))!
-      .split(';')[0];
+      .split(';')[0]!;
     await request(app.getHttpServer())
       .post('/api/v1/auth/login')
       .set('X-Forwarded-For', '198.51.100.201')
@@ -318,13 +321,13 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
       .set('X-CSRF-Token', csrfToken)
       .send({ email: testUser.email, password: testUser.password })
       .expect(200);
-    const concurrentCookies = loginResponse.headers['set-cookie'] as string[];
+    const concurrentCookies = responseCookies(loginResponse.headers);
     const concurrentRefreshCookie = concurrentCookies
       .find((cookie) => cookie.startsWith('minted_refresh='))!
-      .split(';')[0];
+      .split(';')[0]!;
     const concurrentCsrfCookie = concurrentCookies
       .find((cookie) => cookie.startsWith('minted_csrf='))!
-      .split(';')[0];
+      .split(';')[0]!;
     const concurrentCsrfToken = (loginResponse.body as ApiResponse).csrfToken!;
 
     await request(app.getHttpServer())
@@ -339,7 +342,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
       [tokenHash],
     );
     expect(tokenResult.rowCount).toBe(1);
-    const concurrentFamilyId = tokenResult.rows[0].family_id;
+    const concurrentFamilyId = requireValue(tokenResult.rows[0]).family_id;
 
     const responses = await Promise.all(
       [0, 1].map(() =>
@@ -377,10 +380,10 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
       .set('X-CSRF-Token', loginSessionCsrfToken)
       .expect(200);
 
-    const cookies = res.headers['set-cookie'] as string[];
+    const cookies = responseCookies(res.headers);
     const nextRefreshCookie = cookies
       .find((c) => c.startsWith('minted_refresh='))!
-      .split(';')[0];
+      .split(';')[0]!;
     expect(nextRefreshCookie).not.toBe(refreshCookie);
 
     // The rotated family must have exactly one active token before reuse.
@@ -425,7 +428,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
       [registrationFamilyId],
     );
     expect(otherFamilyTokens.rowCount).toBe(1);
-    expect(otherFamilyTokens.rows[0].revoked_at).toBeNull();
+    expect(requireValue(otherFamilyTokens.rows[0]).revoked_at).toBeNull();
   });
 
   it('logs out the presented token family without affecting other families', async () => {
@@ -435,10 +438,10 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
       .set('X-CSRF-Token', csrfToken)
       .send({ email: testUser.email, password: testUser.password })
       .expect(200);
-    const unrelatedCookies = unrelatedLogin.headers['set-cookie'] as string[];
+    const unrelatedCookies = responseCookies(unrelatedLogin.headers);
     const unrelatedRefreshCookie = unrelatedCookies
       .find((cookie) => cookie.startsWith('minted_refresh='))!
-      .split(';')[0];
+      .split(';')[0]!;
     const unrelatedRawToken = unrelatedRefreshCookie.slice(
       'minted_refresh='.length,
     );
@@ -447,7 +450,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
       [createHash('sha256').update(unrelatedRawToken).digest('hex')],
     );
     expect(unrelatedToken.rowCount).toBe(1);
-    const unrelatedFamilyId = unrelatedToken.rows[0].family_id;
+    const unrelatedFamilyId = requireValue(unrelatedToken.rows[0]).family_id;
 
     await request(app.getHttpServer())
       .post('/api/v1/auth/logout')
@@ -479,7 +482,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
       [unrelatedFamilyId],
     );
     expect(unaffectedFamily.rowCount).toBe(1);
-    expect(unaffectedFamily.rows[0].revoked_at).toBeNull();
+    expect(requireValue(unaffectedFamily.rows[0]).revoked_at).toBeNull();
   });
 
   it('enforces JWT authentication and the current database admin role', async () => {
@@ -497,7 +500,8 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     expect(user.rowCount).toBe(1);
 
     const token = accessCookie.slice('minted_access='.length);
-    const [header, payload, signature] = token.split('.');
+    const [header, payload, rawSignature] = token.split('.');
+    const signature = requireValue(rawSignature);
     const tamperedToken = `${header}.${payload}.${signature[0] === 'a' ? 'b' : 'a'}${signature.slice(1)}`;
     await request(app.getHttpServer())
       .get(url)
@@ -507,7 +511,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     const jwtService = app.get(JwtService);
     const expiredToken = await jwtService.signAsync(
       {
-        userId: user.rows[0].id,
+        userId: requireValue(user.rows[0]).id,
         email: testUser.email,
         role: 'ADMIN',
       },
@@ -523,7 +527,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
     ).toString('base64url');
     const unsignedPayload = Buffer.from(
       JSON.stringify({
-        userId: user.rows[0].id,
+        userId: requireValue(user.rows[0]).id,
         email: testUser.email,
         role: 'ADMIN',
         exp: Math.floor(Date.now() / 1000) + 60,
@@ -536,7 +540,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
 
     await pgClient.query('UPDATE users SET role = $1 WHERE id = $2', [
       'ADMIN',
-      user.rows[0].id,
+      requireValue(user.rows[0]).id,
     ]);
 
     await request(app.getHttpServer())
@@ -564,7 +568,7 @@ describe('Auth Module (real PostgreSQL e2e)', () => {
 
     await pgClient.query('UPDATE users SET role = $1 WHERE id = $2', [
       'CUSTOMER',
-      user.rows[0].id,
+      requireValue(user.rows[0]).id,
     ]);
     await request(app.getHttpServer())
       .get(url)

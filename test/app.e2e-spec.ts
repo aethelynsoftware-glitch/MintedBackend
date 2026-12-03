@@ -1,3 +1,4 @@
+import { requireValue, responseCookies } from './type-helpers';
 import 'dotenv/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
@@ -119,7 +120,9 @@ describe('AppController (e2e)', () => {
     const csrf = await request(app.getHttpServer())
       .get('/api/v1/auth/csrf')
       .expect(200);
-    const csrfCookie = csrf.headers['set-cookie'][0].split(';')[0];
+    const csrfCookie = requireValue(responseCookies(csrf.headers)[0]).split(
+      ';',
+    )[0]!;
     const csrfToken = getCsrfToken(csrf.body as unknown);
 
     const response = await request(app.getHttpServer())
@@ -135,7 +138,7 @@ describe('AppController (e2e)', () => {
       .expect(201);
 
     expect(getResponseUser(response.body as unknown)).toEqual(session.user);
-    const cookies = response.headers['set-cookie'] as string[];
+    const cookies = responseCookies(response.headers);
     expect(cookies).toHaveLength(4);
     expect(
       cookies.find((cookie) => cookie.startsWith('minted_csrf=')),
@@ -171,7 +174,9 @@ describe('AppController (e2e)', () => {
     const csrf = await request(app.getHttpServer())
       .get('/api/v1/auth/csrf')
       .expect(200);
-    const csrfCookie = csrf.headers['set-cookie'][0].split(';')[0];
+    const csrfCookie = requireValue(responseCookies(csrf.headers)[0]).split(
+      ';',
+    )[0]!;
     const csrfToken = getCsrfToken(csrf.body as unknown);
 
     const response = await request(app.getHttpServer())
@@ -197,7 +202,9 @@ describe('AppController (e2e)', () => {
     const csrf = await request(app.getHttpServer())
       .get('/api/v1/auth/csrf')
       .expect(200);
-    const csrfCookie = csrf.headers['set-cookie'][0].split(';')[0];
+    const csrfCookie = requireValue(responseCookies(csrf.headers)[0]).split(
+      ';',
+    )[0]!;
     const csrfToken = getCsrfToken(csrf.body as unknown);
 
     await request(app.getHttpServer())
@@ -242,14 +249,17 @@ describe('AppController (e2e)', () => {
       .expect(200);
     const login = await request(app.getHttpServer())
       .post('/api/v1/auth/login')
-      .set('Cookie', csrf.headers['set-cookie'][0].split(';')[0])
+      .set(
+        'Cookie',
+        requireValue(responseCookies(csrf.headers)[0]).split(';')[0]!,
+      )
       .set('X-CSRF-Token', getCsrfToken(csrf.body as unknown))
       .send({ email: 'person@example.com', password: 'valid-password-123' })
       .expect(200);
-    const loginCookies = login.headers['set-cookie'] as string[];
+    const loginCookies = responseCookies(login.headers);
     const csrfCookie = loginCookies
       .find((cookie) => cookie.startsWith('minted_csrf='))!
-      .split(';')[0];
+      .split(';')[0]!;
     const csrfToken = getCsrfToken(login.body as unknown);
 
     const response = await request(app.getHttpServer())
@@ -270,14 +280,17 @@ describe('AppController (e2e)', () => {
       .expect(200);
     const login = await request(app.getHttpServer())
       .post('/api/v1/auth/login')
-      .set('Cookie', csrf.headers['set-cookie'][0].split(';')[0])
+      .set(
+        'Cookie',
+        requireValue(responseCookies(csrf.headers)[0]).split(';')[0]!,
+      )
       .set('X-CSRF-Token', getCsrfToken(csrf.body as unknown))
       .send({ email: 'person@example.com', password: 'valid-password-123' })
       .expect(200);
-    const loginCookies = login.headers['set-cookie'] as string[];
+    const loginCookies = responseCookies(login.headers);
     const csrfCookie = loginCookies
       .find((cookie) => cookie.startsWith('minted_csrf='))!
-      .split(';')[0];
+      .split(';')[0]!;
     const csrfToken = getCsrfToken(login.body as unknown);
 
     const response = await request(app.getHttpServer())
@@ -287,7 +300,7 @@ describe('AppController (e2e)', () => {
       .expect(204);
 
     expect(authService.logout).toHaveBeenCalledWith('old-refresh-token');
-    const clearedCookies = response.headers['set-cookie'] as string[];
+    const clearedCookies = responseCookies(response.headers);
     expect(clearedCookies).toHaveLength(4);
     expect(clearedCookies.join(';')).toContain(
       'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
@@ -316,7 +329,9 @@ describe('AppController (e2e)', () => {
     const csrf = await request(app.getHttpServer())
       .get('/api/v1/auth/csrf')
       .expect(200);
-    const csrfCookie = csrf.headers['set-cookie'][0].split(';')[0];
+    const csrfCookie = requireValue(responseCookies(csrf.headers)[0]).split(
+      ';',
+    )[0]!;
     const csrfToken = getCsrfToken(csrf.body as unknown);
 
     for (let attempt = 0; attempt < 5; attempt += 1) {

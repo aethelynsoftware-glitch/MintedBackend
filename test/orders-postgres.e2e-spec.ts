@@ -144,6 +144,11 @@ describe('Orders (real PostgreSQL e2e)', () => {
   let userBId: string;
 
   const variants: Record<string, VariantFixture> = {};
+  function fixture(name: string): VariantFixture {
+    const value = variants[name];
+    if (!value) throw new Error(`Missing order test fixture: ${name}`);
+    return value;
+  }
 
   beforeAll(async () => {
     if (!testDbUrl || new URL(testDbUrl).pathname.slice(1) !== 'minted_test') {
@@ -235,8 +240,8 @@ describe('Orders (real PostgreSQL e2e)', () => {
       10,
     );
     const rollbackIds = [
-      variants.rollbackOne.id,
-      variants.rollbackTwo.id,
+      fixture('rollbackOne').id,
+      fixture('rollbackTwo').id,
     ].sort();
     await setStock(rollbackIds[0]!, 10);
     await setStock(rollbackIds[1]!, 1);
@@ -571,7 +576,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
 
   async function postOrder(
     client: TestClient,
-    payload: unknown = shippingPayload(),
+    payload: string | object = shippingPayload(),
     idempotencyKey?: string,
   ) {
     let target = withClient(client, client.agent.post('/api/v1/orders'));
@@ -618,7 +623,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
 
   it('creates a guest order from the server cart and exposes it only with the access secret', async () => {
     const client = await newClient();
-    expectStatus(await postItem(client, variants.a.id, 2), 200);
+    expectStatus(await postItem(client, fixture('a').id, 2), 200);
 
     const response = await postOrder(
       client,
@@ -644,8 +649,8 @@ describe('Orders (real PostgreSQL e2e)', () => {
     });
     expect(body.order.items).toHaveLength(1);
     expect(body.order.items[0]).toMatchObject({
-      variantId: variants.a.id,
-      productName: variants.a.name,
+      variantId: fixture('a').id,
+      productName: fixture('a').name,
       size: 'M',
       color: 'Negro',
       unitPrice: '45.00',
@@ -666,7 +671,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
     expect(row.guest_access_token_hash).toMatch(/^[0-9a-f]{64}$/);
     expect(row.idempotency_key).toBe('guest-order-key-0001');
     expect(row.idempotency_scope).toMatch(/^guest:[0-9a-f]{64}$/);
-    expect(await stockOf(variants.a.id)).toBe(48);
+    expect(await stockOf(fixture('a').id)).toBe(48);
 
     const cartItems = await pgClient.query<{ count: string }>(
       'SELECT count(*)::text AS count FROM cart_items WHERE cart_id IN (SELECT id FROM carts WHERE user_id IS NULL)',
@@ -699,7 +704,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
   it('derives ownership from the access token and ignores client-supplied userId', async () => {
     await clearUserCart(userAId);
     const userA = await loginClient(emailA);
-    expectStatus(await postItem(userA, variants.a.id, 1), 200);
+    expectStatus(await postItem(userA, fixture('a').id, 1), 200);
 
     const spoofed = {
       ...shippingPayload(),
@@ -723,10 +728,10 @@ describe('Orders (real PostgreSQL e2e)', () => {
   });
 
   it('deducts several lines, snapshots prices and applies free shipping from settings', async () => {
-    const baselineA = await stockOf(variants.a.id);
-    const baselineC = await stockOf(variants.c.id);
-    const client = await guestWithItem(variants.a.id, 2);
-    expectStatus(await postItem(client, variants.c.id, 1), 200);
+    const baselineA = await stockOf(fixture('a').id);
+    const baselineC = await stockOf(fixture('c').id);
+    const client = await guestWithItem(fixture('a').id, 2);
+    expectStatus(await postItem(client, fixture('c').id, 1), 200);
 
     const response = await postOrder(client);
     expectStatus(response, 201);
@@ -740,22 +745,22 @@ describe('Orders (real PostgreSQL e2e)', () => {
     });
     expect(body.items).toHaveLength(2);
     const byVariant = new Map(body.items.map((item) => [item.variantId, item]));
-    expect(byVariant.get(variants.a.id)).toMatchObject({
+    expect(byVariant.get(fixture('a').id)).toMatchObject({
       unitPrice: '45.00',
       quantity: 2,
       totalPrice: '90.00',
     });
-    expect(byVariant.get(variants.c.id)).toMatchObject({
+    expect(byVariant.get(fixture('c').id)).toMatchObject({
       unitPrice: '20.00',
       quantity: 1,
       totalPrice: '20.00',
     });
-    expect(await stockOf(variants.a.id)).toBe(baselineA - 2);
-    expect(await stockOf(variants.c.id)).toBe(baselineC - 1);
+    expect(await stockOf(fixture('a').id)).toBe(baselineA - 2);
+    expect(await stockOf(fixture('c').id)).toBe(baselineC - 1);
   });
 
   it('rolls back every previous stock deduction when one line cannot be fulfilled', async () => {
-    const ids = [variants.rollbackOne.id, variants.rollbackTwo.id].sort();
+    const ids = [fixture('rollbackOne').id, fixture('rollbackTwo').id].sort();
     const successful = ids[0]!;
     const failing = ids[1]!;
     await setStock(successful, 10);
@@ -789,7 +794,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
   });
 
   it('rechecks product status after waiting for a concurrent catalog edit', async () => {
-    const client = await guestWithItem(variants.archiveLater.id, 1);
+    const client = await guestWithItem(fixture('archiveLater').id, 1);
     const backend = await pgClient.query<{ pid: number }>(
       'SELECT pg_backend_pid() AS pid',
     );
@@ -815,7 +820,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
       await pgClient.query('COMMIT');
       const response = await pending;
       expectStatus(response, 400);
-      expect(await stockOf(variants.archiveLater.id)).toBe(5);
+      expect(await stockOf(fixture('archiveLater').id)).toBe(5);
     } finally {
       await pgClient.query('ROLLBACK');
       if (pending) await pending;
@@ -827,7 +832,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
 
   it('rejects an archived product without deducting stock and rejects an empty cart', async () => {
     const client = await newClient();
-    expectStatus(await postItem(client, variants.archiveLater.id, 1), 200);
+    expectStatus(await postItem(client, fixture('archiveLater').id, 1), 200);
     await pgClient.query(
       "UPDATE products SET status = 'ARCHIVED' WHERE id = $1",
       [archiveLaterProductId],
@@ -839,7 +844,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
       expect((response.body as { message: string }).message).toContain(
         'Producto no disponible',
       );
-      expect(await stockOf(variants.archiveLater.id)).toBe(5);
+      expect(await stockOf(fixture('archiveLater').id)).toBe(5);
     } finally {
       await pgClient.query(
         "UPDATE products SET status = 'ACTIVE' WHERE id = $1",
@@ -856,7 +861,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
   });
 
   it('replays the same Idempotency-Key without deducting stock twice', async () => {
-    const client = await guestWithItem(variants.idempotent.id, 2);
+    const client = await guestWithItem(fixture('idempotent').id, 2);
     const first = await postOrder(
       client,
       shippingPayload(),
@@ -865,7 +870,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
     expectStatus(first, 201);
     const created = orderResponse(first.body);
     expect(created.order.guestAccessToken).toBeDefined();
-    expect(await stockOf(variants.idempotent.id)).toBe(8);
+    expect(await stockOf(fixture('idempotent').id)).toBe(8);
 
     const second = await postOrder(
       client,
@@ -878,7 +883,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
     expect(replayed.order.id).toBe(created.order.id);
     expect(replayed.order.orderNumber).toBe(created.order.orderNumber);
     expect(replayed.order.guestAccessToken).toBeUndefined();
-    expect(await stockOf(variants.idempotent.id)).toBe(8);
+    expect(await stockOf(fixture('idempotent').id)).toBe(8);
 
     const count = await pgClient.query<{ count: string }>(
       'SELECT count(*)::text AS count FROM orders WHERE idempotency_key = $1',
@@ -888,8 +893,8 @@ describe('Orders (real PostgreSQL e2e)', () => {
   });
 
   it('replays a concurrent duplicate checkout instead of failing on the emptied cart', async () => {
-    const client = await guestWithItem(variants.idempotent.id, 1);
-    const before = await stockOf(variants.idempotent.id);
+    const client = await guestWithItem(fixture('idempotent').id, 1);
+    const before = await stockOf(fixture('idempotent').id);
 
     const responses = await Promise.all([
       postOrder(client, shippingPayload(), 'guest-idempotent-race-0001'),
@@ -905,12 +910,12 @@ describe('Orders (real PostgreSQL e2e)', () => {
     expect(
       bodies.filter((body) => body.idempotencyReplayed === true),
     ).toHaveLength(1);
-    expect(await stockOf(variants.idempotent.id)).toBe(before - 1);
+    expect(await stockOf(fixture('idempotent').id)).toBe(before - 1);
   });
 
   it('rejects a reused Idempotency-Key with a different payload using 422', async () => {
-    const client = await guestWithItem(variants.idempotent.id, 1);
-    const before = await stockOf(variants.idempotent.id);
+    const client = await guestWithItem(fixture('idempotent').id, 1);
+    const before = await stockOf(fixture('idempotent').id);
     const key = 'guest-idempotent-payload-0001';
     expectStatus(await postOrder(client, shippingPayload(), key), 201);
 
@@ -922,7 +927,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
     expect((rejected.body as { message: string }).message).toContain(
       'otro payload',
     );
-    expect(await stockOf(variants.idempotent.id)).toBe(before - 1);
+    expect(await stockOf(fixture('idempotent').id)).toBe(before - 1);
     const count = await pgClient.query<{ count: string }>(
       'SELECT count(*)::text AS count FROM orders WHERE idempotency_key = $1',
       [key],
@@ -931,19 +936,19 @@ describe('Orders (real PostgreSQL e2e)', () => {
   });
 
   it('rejects a reused Idempotency-Key when the same cart gets different lines', async () => {
-    const client = await guestWithItem(variants.idempotent.id, 1);
-    const beforeC = await stockOf(variants.c.id);
+    const client = await guestWithItem(fixture('idempotent').id, 1);
+    const beforeC = await stockOf(fixture('c').id);
     const key = 'guest-idempotent-cart-lines-0001';
     expectStatus(await postOrder(client, shippingPayload(), key), 201);
 
-    expectStatus(await postItem(client, variants.c.id, 1), 200);
+    expectStatus(await postItem(client, fixture('c').id, 1), 200);
     const rejected = await postOrder(client, shippingPayload(), key);
 
     expectStatus(rejected, 422);
     expect((rejected.body as { message: string }).message).toContain(
       'otro carrito',
     );
-    expect(await stockOf(variants.c.id)).toBe(beforeC);
+    expect(await stockOf(fixture('c').id)).toBe(beforeC);
     const count = await pgClient.query<{ count: string }>(
       'SELECT count(*)::text AS count FROM orders WHERE idempotency_key = $1',
       [key],
@@ -954,12 +959,12 @@ describe('Orders (real PostgreSQL e2e)', () => {
   it('rejects a reused Idempotency-Key after the user cart is replaced', async () => {
     await clearUserCart(userAId);
     const userA = await loginClient(emailA);
-    expectStatus(await postItem(userA, variants.idempotent.id, 1), 200);
+    expectStatus(await postItem(userA, fixture('idempotent').id, 1), 200);
     const key = 'user-idempotent-cart-id-0001';
     expectStatus(await postOrder(userA, shippingPayload(), key), 201);
 
     await clearUserCart(userAId);
-    expectStatus(await postItem(userA, variants.idempotent.id, 1), 200);
+    expectStatus(await postItem(userA, fixture('idempotent').id, 1), 200);
     const rejected = await postOrder(userA, shippingPayload(), key);
 
     expectStatus(rejected, 422);
@@ -975,7 +980,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
   });
 
   it('returns identical 404 bodies and app headers for missing and wrong-token orders', async () => {
-    const client = await guestWithItem(variants.idempotent.id, 1);
+    const client = await guestWithItem(fixture('idempotent').id, 1);
     const created = await postOrder(client);
     expectStatus(created, 201);
     const orderNumber = orderResponse(created.body).order.orderNumber;
@@ -995,7 +1000,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
 
     const { missing, wrongToken, createdWithToken } = await (async () => {
       try {
-        const otherGuest = await guestWithItem(variants.idempotent.id, 1);
+        const otherGuest = await guestWithItem(fixture('idempotent').id, 1);
         // Both probes use a fresh client/IP so the rate-limit counters match
         // and the whole header set can be compared literally.
         const missingClient = await newClient();
@@ -1047,11 +1052,11 @@ describe('Orders (real PostgreSQL e2e)', () => {
       'SELECT last_value FROM order_counters WHERE year = $1',
       [year],
     );
-    const client = await guestWithItem(variants.overflow.id, 1);
-    const beforeStock = await stockOf(variants.overflow.id);
+    const client = await guestWithItem(fixture('overflow').id, 1);
+    const beforeStock = await stockOf(fixture('overflow').id);
     const beforeItems = await pgClient.query<{ count: string }>(
       'SELECT count(*)::text AS count FROM order_items WHERE product_variant_id = $1',
-      [variants.overflow.id],
+      [fixture('overflow').id],
     );
 
     try {
@@ -1067,7 +1072,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
       expectStatus(response, 409);
       expect((response.body as { message: string }).message).toContain('rango');
 
-      expect(await stockOf(variants.overflow.id)).toBe(beforeStock);
+      expect(await stockOf(fixture('overflow').id)).toBe(beforeStock);
       const counter = await pgClient.query<{ last_value: number }>(
         'SELECT last_value FROM order_counters WHERE year = $1',
         [year],
@@ -1075,7 +1080,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
       expect(counter.rows[0]!.last_value).toBe(9999);
       const afterItems = await pgClient.query<{ count: string }>(
         'SELECT count(*)::text AS count FROM order_items WHERE product_variant_id = $1',
-        [variants.overflow.id],
+        [fixture('overflow').id],
       );
       expect(afterItems.rows[0]!.count).toBe(beforeItems.rows[0]!.count);
     } finally {
@@ -1095,7 +1100,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
   it.each(['patch', 'delete'] as const)(
     'serializes %s of a cart line with checkout cart locking',
     async (operation) => {
-      const client = await guestWithItem(variants.merge.id, 1);
+      const client = await guestWithItem(fixture('merge').id, 1);
       const cart = await withClient(client, client.agent.get('/api/v1/cart'));
       const itemId = (cart.body as { items: Array<{ id: string }> }).items[0]!
         .id;
@@ -1139,7 +1144,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
   it.each(['patch', 'delete'] as const)(
     'keeps checkout consistent with concurrent %s',
     async (operation) => {
-      const client = await guestWithItem(variants.merge.id, 1);
+      const client = await guestWithItem(fixture('merge').id, 1);
       const cart = await withClient(client, client.agent.get('/api/v1/cart'));
       const itemId = (cart.body as { items: Array<{ id: string }> }).items[0]!
         .id;
@@ -1171,7 +1176,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
 
   it('does not deadlock when guest checkout races guest-cart merge', async () => {
     for (let iteration = 0; iteration < 2; iteration += 1) {
-      const client = await guestWithItem(variants.merge.id, 1);
+      const client = await guestWithItem(fixture('merge').id, 1);
       const started = Date.now();
       const [checkout, login] = await Promise.all([
         postOrder(client),
@@ -1193,20 +1198,20 @@ describe('Orders (real PostgreSQL e2e)', () => {
     const checkouts: Array<ReturnType<typeof postOrder>> = [];
 
     for (let index = 0; index < 5; index += 1) {
-      const client = await guestWithItem(variants.deadlockX.id, 1);
-      expectStatus(await postItem(client, variants.deadlockY.id, 1), 200);
+      const client = await guestWithItem(fixture('deadlockX').id, 1);
+      expectStatus(await postItem(client, fixture('deadlockY').id, 1), 200);
       checkouts.push(postOrder(client));
     }
 
     const reversed = await newClient();
-    expectStatus(await postItem(reversed, variants.deadlockY.id, 1), 200);
-    expectStatus(await postItem(reversed, variants.deadlockX.id, 1), 200);
+    expectStatus(await postItem(reversed, fixture('deadlockY').id, 1), 200);
+    expectStatus(await postItem(reversed, fixture('deadlockX').id, 1), 200);
     checkouts.push(postOrder(reversed));
 
     // Login merges this guest cart into the user cart while all checkouts run.
     const mergeGuest = await newClient();
-    expectStatus(await postItem(mergeGuest, variants.deadlockY.id, 1), 200);
-    expectStatus(await postItem(mergeGuest, variants.deadlockX.id, 1), 200);
+    expectStatus(await postItem(mergeGuest, fixture('deadlockY').id, 1), 200);
+    expectStatus(await postItem(mergeGuest, fixture('deadlockX').id, 1), 200);
     const login = withClient(
       mergeGuest,
       mergeGuest.agent.post('/api/v1/auth/login'),
@@ -1250,8 +1255,8 @@ describe('Orders (real PostgreSQL e2e)', () => {
 
   it('allows exactly one of two concurrent buyers to take the last unit', async () => {
     const clients = await Promise.all([
-      guestWithItem(variants.lastUnitTwo.id, 1),
-      guestWithItem(variants.lastUnitTwo.id, 1),
+      guestWithItem(fixture('lastUnitTwo').id, 1),
+      guestWithItem(fixture('lastUnitTwo').id, 1),
     ]);
     const responses = await Promise.all(
       clients.map((client) => postOrder(client)),
@@ -1261,13 +1266,13 @@ describe('Orders (real PostgreSQL e2e)', () => {
     expect(
       responses.filter((response) => response.status === 400),
     ).toHaveLength(1);
-    expect(await stockOf(variants.lastUnitTwo.id)).toBe(0);
+    expect(await stockOf(fixture('lastUnitTwo').id)).toBe(0);
   });
 
   it('allows exactly one of twenty concurrent buyers to take the last unit', async () => {
     const clients = await Promise.all(
       Array.from({ length: 20 }, () =>
-        guestWithItem(variants.lastUnitTwenty.id, 1),
+        guestWithItem(fixture('lastUnitTwenty').id, 1),
       ),
     );
     const responses = await Promise.all(
@@ -1279,27 +1284,27 @@ describe('Orders (real PostgreSQL e2e)', () => {
     expect(
       responses.filter((response) => response.status === 400),
     ).toHaveLength(19);
-    expect(await stockOf(variants.lastUnitTwenty.id)).toBe(0);
+    expect(await stockOf(fixture('lastUnitTwenty').id)).toBe(0);
   });
 
   it('does not deadlock or oversell crossed A+B and B+A carts', async () => {
     const first = await newClient();
-    expectStatus(await postItem(first, variants.crossX.id, 1), 200);
-    expectStatus(await postItem(first, variants.crossY.id, 1), 200);
+    expectStatus(await postItem(first, fixture('crossX').id, 1), 200);
+    expectStatus(await postItem(first, fixture('crossY').id, 1), 200);
 
     const second = await newClient();
-    expectStatus(await postItem(second, variants.crossY.id, 1), 200);
-    expectStatus(await postItem(second, variants.crossX.id, 1), 200);
+    expectStatus(await postItem(second, fixture('crossY').id, 1), 200);
+    expectStatus(await postItem(second, fixture('crossX').id, 1), 200);
 
     const responses = await Promise.all([postOrder(first), postOrder(second)]);
     expect(responses.map((response) => response.status)).toEqual([201, 201]);
-    expect(await stockOf(variants.crossX.id)).toBe(8);
-    expect(await stockOf(variants.crossY.id)).toBe(8);
+    expect(await stockOf(fixture('crossX').id)).toBe(8);
+    expect(await stockOf(fixture('crossY').id)).toBe(8);
   });
 
   it('generates unique order numbers under concurrency', async () => {
     const clients = await Promise.all(
-      Array.from({ length: 10 }, () => guestWithItem(variants.unique.id, 1)),
+      Array.from({ length: 10 }, () => guestWithItem(fixture('unique').id, 1)),
     );
     const responses = await Promise.all(
       clients.map((client) => postOrder(client)),
@@ -1311,12 +1316,12 @@ describe('Orders (real PostgreSQL e2e)', () => {
       (response) => orderResponse(response.body).order.orderNumber,
     );
     expect(new Set(numbers).size).toBe(10);
-    expect(await stockOf(variants.unique.id)).toBe(10);
+    expect(await stockOf(fixture('unique').id)).toBe(10);
   });
 
   it('keeps the order successful when the confirmation outbox fails', async () => {
     const client = await guestWithItem(
-      variants.mailFailure.id,
+      fixture('mailFailure').id,
       1,
       failingMailApp.getHttpServer(),
     );
@@ -1329,7 +1334,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
       [row.id],
     );
     expect(outbox.rows).toHaveLength(0);
-    expect(await stockOf(variants.mailFailure.id)).toBe(4);
+    expect(await stockOf(fixture('mailFailure').id)).toBe(4);
   });
 
   it('authorizes payment intents and derives the amount from the order', async () => {
@@ -1404,7 +1409,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
   });
 
   it('verifies signed Stripe bytes, deduplicates failure and records late success', async () => {
-    const client = await guestWithItem(variants.expiration.id, 1);
+    const client = await guestWithItem(fixture('expiration').id, 1);
     const response = await postOrder(client);
     expectStatus(response, 201);
     const order = orderResponse(response.body).order;
@@ -1445,7 +1450,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
         .set('stripe-signature', signature)
         .send(invalid ? `${raw} ` : raw);
     };
-    const before = await stockOf(variants.expiration.id);
+    const before = await stockOf(fixture('expiration').id);
     const eventId = `evt_${randomUUID()}`;
     expectStatus(
       await sendEvent('payment_intent.payment_failed', eventId, true),
@@ -1463,7 +1468,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
       app.get(OrderExpirationService).releaseExpiredOrder(order.id),
     ]);
     expect(responses.map((r) => r.status)).toEqual([200, 200]);
-    expect(await stockOf(variants.expiration.id)).toBe(before + 1);
+    expect(await stockOf(fixture('expiration').id)).toBe(before + 1);
     const events = await pgClient.query(
       'SELECT id FROM payment_events WHERE provider_event_id = $1',
       [eventId],
@@ -1476,7 +1481,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
     const updated = await dbOrder(order.orderNumber);
     expect(updated.fulfillment_status).toBe('CANCELLED');
     expect(updated.payment_status).toBe('REFUND_PENDING');
-    expect(await stockOf(variants.expiration.id)).toBe(before + 1);
+    expect(await stockOf(fixture('expiration').id)).toBe(before + 1);
   });
 
   it('accepts a signed successful payment and marks the order paid', async () => {
@@ -1558,7 +1563,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
       await pgClient.query(
         `INSERT INTO order_items (id, order_id, product_variant_id, product_name, size, color, unit_price, quantity, total_price)
          VALUES ($1, $2, $3, 'Historical item', 'M', 'Black', 10, 1, 10)`,
-        [randomUUID(), firstId, variants.expiration.id],
+        [randomUUID(), firstId, fixture('expiration').id],
       );
       const anonymous = await request(app.getHttpServer()).get(
         '/api/v1/orders/my-orders',
@@ -1651,12 +1656,12 @@ describe('Orders (real PostgreSQL e2e)', () => {
   });
 
   it('releases stock exactly once for an expired unpaid order', async () => {
-    const client = await guestWithItem(variants.expiration.id, 2);
+    const client = await guestWithItem(fixture('expiration').id, 2);
     const response = await postOrder(client);
     expectStatus(response, 201);
     const body = orderResponse(response.body).order;
     const row = await dbOrder(body.orderNumber);
-    expect(await stockOf(variants.expiration.id)).toBe(3);
+    expect(await stockOf(fixture('expiration').id)).toBe(3);
 
     await pgClient.query(
       "UPDATE orders SET created_at = now() - interval '31 minutes' WHERE id = $1",
@@ -1665,7 +1670,7 @@ describe('Orders (real PostgreSQL e2e)', () => {
 
     const expiration = app.get(OrderExpirationService);
     await expect(expiration.releaseExpiredOrder(row.id)).resolves.toBe(true);
-    expect(await stockOf(variants.expiration.id)).toBe(5);
+    expect(await stockOf(fixture('expiration').id)).toBe(5);
 
     const released = await dbOrder(body.orderNumber);
     expect(released.fulfillment_status).toBe('CANCELLED');
@@ -1673,6 +1678,6 @@ describe('Orders (real PostgreSQL e2e)', () => {
     expect(released.stock_released_at).not.toBeNull();
 
     await expect(expiration.releaseExpiredOrder(row.id)).resolves.toBe(false);
-    expect(await stockOf(variants.expiration.id)).toBe(5);
+    expect(await stockOf(fixture('expiration').id)).toBe(5);
   });
 });

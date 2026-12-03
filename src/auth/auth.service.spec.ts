@@ -1,3 +1,4 @@
+import { requireValue } from '../../test/type-helpers';
 import * as argon2 from 'argon2';
 import { JwtService } from '@nestjs/jwt';
 import { ConflictException, UnauthorizedException } from '@nestjs/common';
@@ -208,7 +209,7 @@ describe('AuthService', () => {
         },
       ]
     >;
-    const updateCall = mockCalls[0][0];
+    const updateCall = requireValue(mockCalls[0])[0];
     expect(updateCall.where).toEqual({
       familyId: '00000000-0000-4000-8000-000000000002',
       revokedAt: null,
@@ -282,15 +283,15 @@ describe('AuthService', () => {
         },
       ]
     >;
-    expect(calls[0][0].where).toEqual({
+    expect(requireValue(calls[0])[0].where).toEqual({
       id: 'raced-token-id',
       revokedAt: null,
     });
-    expect(calls[1][0].where).toEqual({
+    expect(requireValue(calls[1])[0].where).toEqual({
       familyId: '00000000-0000-4000-8000-000000000003',
       revokedAt: null,
     });
-    expect(calls[1][0].data.revokedAt).toBeInstanceOf(Date);
+    expect(requireValue(calls[1])[0].data.revokedAt).toBeInstanceOf(Date);
     expect(transactionCommitted).toHaveBeenCalledTimes(1);
     expect(transaction.refreshToken.create).not.toHaveBeenCalled();
   });

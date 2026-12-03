@@ -1,3 +1,4 @@
+import { responseCookies } from './type-helpers';
 import 'dotenv/config';
 import { createHash, randomUUID } from 'node:crypto';
 import { INestApplication } from '@nestjs/common';
@@ -362,8 +363,8 @@ describe('Cart (real PostgreSQL e2e)', () => {
     expect(response.headers['cache-control']).toBe('private, no-store');
     expect(response.headers.vary).toBe('Cookie');
 
-    const setCookie = (response.headers['set-cookie'] as string[]).find(
-      (value) => value.startsWith('cart_session_id='),
+    const setCookie = responseCookies(response.headers).find((value) =>
+      value.startsWith('cart_session_id='),
     );
     expect(setCookie).toContain('Path=/api/v1');
     expect(setCookie).toContain('SameSite=Lax');
@@ -495,7 +496,7 @@ describe('Cart (real PostgreSQL e2e)', () => {
     const added = await postItem(guest, variantId, 2);
     expectStatus(added, 200);
     const guestToken = /^cart_session_id=([^;]+)/.exec(
-      (added.headers['set-cookie'] as string[]).find((value) =>
+      responseCookies(added.headers).find((value) =>
         value.startsWith('cart_session_id='),
       )!,
     )![1]!;
@@ -505,7 +506,7 @@ describe('Cart (real PostgreSQL e2e)', () => {
       guest.agent.post('/api/v1/auth/login'),
     ).send({ email: emailA, password });
     expectStatus(login, 200);
-    const cookies = login.headers['set-cookie'] as string[];
+    const cookies = responseCookies(login.headers);
     const clearing = cookies.find((value) =>
       value.startsWith('cart_session_id=;'),
     );
@@ -631,7 +632,7 @@ describe('Cart (real PostgreSQL e2e)', () => {
     const added = await postItem(client, variantId, 1);
     expectStatus(added, 200);
     const token = /^cart_session_id=([^;]+)/.exec(
-      (added.headers['set-cookie'] as string[]).find((value) =>
+      responseCookies(added.headers).find((value) =>
         value.startsWith('cart_session_id='),
       )!,
     )![1]!;
@@ -654,7 +655,7 @@ describe('Cart (real PostgreSQL e2e)', () => {
     const read = await withClient(client, client.agent.get('/api/v1/cart'));
     expectStatus(read, 200);
     expect((read.body as CartResponse).items).toHaveLength(0);
-    const cleared = (read.headers['set-cookie'] as string[]).find((value) =>
+    const cleared = responseCookies(read.headers).find((value) =>
       value.startsWith('cart_session_id=;'),
     );
     expect(cleared).toBeDefined();

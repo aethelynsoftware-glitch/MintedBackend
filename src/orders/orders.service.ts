@@ -46,6 +46,8 @@ export interface OrderItemResponse {
   unitPrice: string;
   quantity: number;
   totalPrice: string;
+  /** Current catalog image; order-item snapshots do not contain an image. */
+  imageUrl: string | null;
 }
 
 export interface ShippingAddressSnapshot {
@@ -266,8 +268,11 @@ export class OrdersService {
       ],
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
+    const images = await this.orderImages(orders);
     return {
-      data: orders.map((order) => this.toOrderResponse(order)),
+      data: orders.map((order) =>
+        this.toOrderResponse(order, undefined, images),
+      ),
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
   }
@@ -301,7 +306,46 @@ export class OrdersService {
       }
     }
 
-    return this.toOrderResponse(order);
+    return this.toOrderResponse(
+      order,
+      undefined,
+      await this.orderImages([order]),
+    );
+  }
+
+  private async orderImages(
+    orders: OrderWithItems[],
+  ): Promise<Map<string, string>> {
+    const ids = [
+      ...new Set(
+        orders.flatMap((order) =>
+          order.items.map((item) => item.productVariantId),
+        ),
+      ),
+    ];
+    if (!ids.length) return new Map();
+    const variants = await this.prisma.productVariant.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true,
+        product: {
+          select: {
+            images: {
+              where: { isHover: false },
+              orderBy: { displayOrder: 'asc' },
+              take: 1,
+              select: { url: true },
+            },
+          },
+        },
+      },
+    });
+    return new Map(
+      variants.flatMap((variant) => {
+        const image = variant.product.images[0];
+        return image ? [[variant.id, image.url] as [string, string]] : [];
+      }),
+    );
   }
 
   private async createOrderInTransaction(
@@ -597,6 +641,7 @@ export class OrdersService {
   private toOrderResponse(
     order: OrderWithItems,
     guestAccessToken?: string,
+    images?: Map<string, string>,
   ): OrderResponse {
     return {
       id: order.id,
@@ -626,6 +671,7 @@ export class OrdersService {
         unitPrice: item.unitPrice.toFixed(2),
         quantity: item.quantity,
         totalPrice: item.totalPrice.toFixed(2),
+        imageUrl: images?.get(item.productVariantId) ?? null,
       })),
       ...(guestAccessToken ? { guestAccessToken } : {}),
     };

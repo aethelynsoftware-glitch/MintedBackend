@@ -855,10 +855,11 @@ describe('Admin catalog (real PostgreSQL e2e)', () => {
       );
       expect(Number(seeded.rows[0]!.count)).toBe(catalog.length);
       const specs = await db.query<{ specifications: { materials: string } }>(
-        'SELECT specifications FROM products LIMIT 1',
+        'SELECT specifications FROM products WHERE sku = $1',
+        ['MNT-TSH-001'],
       );
       expect(specs.rows[0]!.specifications.materials).toBe(
-        '100% Algodón Premium Peinado',
+        'Tejido de algodón de tacto suave.',
       );
       expect(
         (

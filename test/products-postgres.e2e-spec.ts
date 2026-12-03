@@ -1,3 +1,4 @@
+import { requireValue } from './type-helpers';
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { INestApplication } from '@nestjs/common';
@@ -66,8 +67,8 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
       is_active: boolean;
     }>('SELECT id, is_active FROM categories WHERE slug = $1', [categorySlug]);
     if (existingCategory.rowCount) {
-      categoryId = existingCategory.rows[0].id;
-      categoryWasActive = existingCategory.rows[0].is_active;
+      categoryId = requireValue(existingCategory.rows[0]).id;
+      categoryWasActive = requireValue(existingCategory.rows[0]).is_active;
       await pgClient.query(
         'UPDATE categories SET is_active = true WHERE id = $1',
         [categoryId],
@@ -261,7 +262,7 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
       image: `https://example.test/${fixtureId}/0/main.jpg`,
       imageHover: `https://example.test/${fixtureId}/0/hover.jpg`,
     });
-    expect(firstPageBody.data[1].imageHover).toBeNull();
+    expect(requireValue(firstPageBody.data[1]).imageHover).toBeNull();
 
     const secondPage = await request(app.getHttpServer())
       .get('/api/v1/products')
@@ -406,9 +407,9 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
       .get('/api/v1/products')
       .query({ category: categorySlug, style: fixtureStyle, sort: 'newest' })
       .expect(200);
-    expect((newest.body as ProductListResponse).data[0].name).toBe(
-      'E2E catalog product 13',
-    );
+    expect(
+      requireValue((newest.body as ProductListResponse).data[0]).name,
+    ).toBe('E2E catalog product 13');
 
     const mostExpensive = await request(app.getHttpServer())
       .get('/api/v1/products')
@@ -418,9 +419,9 @@ describe('Products catalog (real PostgreSQL e2e)', () => {
         sort: 'price-desc',
       })
       .expect(200);
-    expect((mostExpensive.body as ProductListResponse).data[0].price).toBe(
-      '140.00',
-    );
+    expect(
+      requireValue((mostExpensive.body as ProductListResponse).data[0]).price,
+    ).toBe('140.00');
   });
 
   it.each([
