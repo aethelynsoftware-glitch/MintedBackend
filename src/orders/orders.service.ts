@@ -11,6 +11,7 @@ import { Prisma, ProductStatus } from '../../generated/prisma/client';
 import { PaymentMethod } from '../../generated/prisma/enums';
 import { PrismaService } from '../database/prisma.service';
 import { MailService } from '../mail/mail.service';
+import { QrPaymentProvider } from '../payments/qr-payment.provider';
 import type {
   ApiPaymentMethod,
   CreateOrderDto,
@@ -74,6 +75,19 @@ export interface OrderResponse {
   total: string;
   paymentStatus: string;
   paymentMethod: string | null;
+  paymentReference: string | null;
+  qrPayment: {
+    qrId: string;
+    imageDataUrl: string;
+    amount: string;
+    currency: string;
+    reference: string;
+    merchant: string;
+    expiresAt: string;
+    canSimulate: boolean;
+    bankReference: string | null;
+    paidAt: string | null;
+  } | null;
   fulfillmentStatus: string;
   trackingCode: string | null;
   shippingAddress: ShippingAddressSnapshot | { raw: string };
@@ -116,12 +130,14 @@ const PAYMENT_METHOD_MAP: Record<ApiPaymentMethod, PaymentMethod> = {
   credit_card: PaymentMethod.CREDIT_CARD,
   paypal: PaymentMethod.PAYPAL,
   transfer: PaymentMethod.TRANSFER,
+  qr_banco_economico: PaymentMethod.QR_BANCO_ECONOMICO,
 };
 
 const API_PAYMENT_METHOD_BY_ENUM: Record<PaymentMethod, ApiPaymentMethod> = {
   [PaymentMethod.CREDIT_CARD]: 'credit_card',
   [PaymentMethod.PAYPAL]: 'paypal',
   [PaymentMethod.TRANSFER]: 'transfer',
+  [PaymentMethod.QR_BANCO_ECONOMICO]: 'qr_banco_economico',
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -182,6 +198,7 @@ export class OrdersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly mailService: MailService,
+    private readonly qrProvider: QrPaymentProvider,
   ) {}
 
   async createOrder(
@@ -271,7 +288,7 @@ export class OrdersService {
     const images = await this.orderImages(orders);
     return {
       data: orders.map((order) =>
-        this.toOrderResponse(order, undefined, images),
+        this.toOrderResponse(order, undefined, images, false),
       ),
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
@@ -461,6 +478,10 @@ export class OrdersService {
         ? settings.standardShippingRate
         : new Prisma.Decimal(0);
     const total = subtotal.plus(shippingCost).minus(discountAmount);
+    const qrCharge =
+      dto.paymentMethod === 'qr_banco_economico'
+        ? await this.qrProvider.createCharge({ orderNumber, totalUsd: total })
+        : undefined;
 
     const guestAccessToken = context.userId
       ? undefined
@@ -481,6 +502,7 @@ export class OrdersService {
         discountAmount,
         total,
         paymentMethod: PAYMENT_METHOD_MAP[dto.paymentMethod],
+        ...qrCharge,
         shippingAddressSnapshot: buildShippingSnapshot(
           dto.shippingAddress,
           customerEmail,
@@ -642,6 +664,7 @@ export class OrdersService {
     order: OrderWithItems,
     guestAccessToken?: string,
     images?: Map<string, string>,
+    includeQr = true,
   ): OrderResponse {
     return {
       id: order.id,
@@ -657,6 +680,28 @@ export class OrdersService {
       paymentMethod: order.paymentMethod
         ? API_PAYMENT_METHOD_BY_ENUM[order.paymentMethod]
         : null,
+      paymentReference: order.qrBankReference,
+      qrPayment:
+        includeQr &&
+        order.qrId &&
+        order.qrImageDataUrl &&
+        order.qrAmount &&
+        order.qrCurrency &&
+        order.qrMerchant &&
+        order.qrExpiresAt
+          ? {
+              qrId: order.qrId,
+              imageDataUrl: order.qrImageDataUrl,
+              amount: order.qrAmount.toFixed(2),
+              currency: order.qrCurrency,
+              reference: order.orderNumber,
+              merchant: order.qrMerchant,
+              expiresAt: order.qrExpiresAt.toISOString(),
+              canSimulate: this.qrProvider.canSimulate(order.qrProvider),
+              bankReference: order.qrBankReference,
+              paidAt: order.qrPaidAt?.toISOString() ?? null,
+            }
+          : null,
       fulfillmentStatus: order.fulfillmentStatus,
       trackingCode: order.trackingCode,
       shippingAddress: parseShippingAddress(order.shippingAddressSnapshot),

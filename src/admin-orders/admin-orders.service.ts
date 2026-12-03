@@ -7,6 +7,7 @@ import {
 import { Prisma } from '../../generated/prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { PaymentsService } from '../payments/payments.service';
+import { BANCO_ECONOMICO_QR_MOCK } from '../payments/qr-payment.provider';
 import { AdminOrdersQueryDto, UpdateOrderStatusDto } from './admin-orders.dto';
 
 @Injectable()
@@ -19,12 +20,15 @@ export class AdminOrdersService {
     const search = query.search?.replace(/[\\%_]/g, '\\$&');
     const where: Prisma.OrderWhereInput = {
       ...(query.status ? { fulfillmentStatus: query.status } : {}),
+      ...(query.paymentStatus ? { paymentStatus: query.paymentStatus } : {}),
+      ...(query.paymentMethod ? { paymentMethod: query.paymentMethod } : {}),
       ...(search
         ? {
             OR: [
               { orderNumber: { contains: search, mode: 'insensitive' } },
               { customerName: { contains: search, mode: 'insensitive' } },
               { customerEmail: { contains: search, mode: 'insensitive' } },
+              { qrBankReference: { contains: search, mode: 'insensitive' } },
             ],
           }
         : {}),
@@ -45,6 +49,7 @@ export class AdminOrdersService {
             total: true,
             paymentStatus: true,
             paymentMethod: true,
+            qrBankReference: true,
             fulfillmentStatus: true,
             trackingCode: true,
             shippingAddressSnapshot: true,
@@ -71,7 +76,10 @@ export class AdminOrdersService {
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
     return {
-      data,
+      data: data.map(({ qrBankReference, ...order }) => ({
+        ...order,
+        paymentReference: qrBankReference,
+      })),
       meta: {
         page: query.page,
         limit: query.limit,
@@ -180,12 +188,19 @@ export class AdminOrdersService {
         order.fulfillmentStatus === 'PENDING';
       if (!paid && !pending)
         throw new ConflictException('Transición de orden no permitida');
-      if (paid && !order.stripePaymentIntentId)
+      const mockQrRefund = paid && order.qrProvider === BANCO_ECONOMICO_QR_MOCK;
+      if (paid && !mockQrRefund && !order.stripePaymentIntentId)
         throw new ConflictException(
           'Intento de pago no disponible para reembolso',
         );
       if (!order.stockDeductedAt || order.stockReleasedAt)
         throw new ConflictException('Reserva de stock no disponible');
+      const refund = paid && !mockQrRefund;
+      const paymentStatus = refund
+        ? 'REFUND_PENDING'
+        : mockQrRefund
+          ? 'REFUNDED'
+          : 'PENDING';
       const changed = await tx.order.updateMany({
         where: {
           id,
@@ -196,9 +211,9 @@ export class AdminOrdersService {
         },
         data: {
           fulfillmentStatus: 'CANCELLED',
-          paymentStatus: paid ? 'REFUND_PENDING' : 'PENDING',
+          paymentStatus,
           stockReleasedAt: new Date(),
-          ...(paid ? { stripeRefundStartedAt: new Date() } : {}),
+          ...(refund ? { stripeRefundStartedAt: new Date() } : {}),
         },
       });
       if (changed.count !== 1)
@@ -212,11 +227,23 @@ export class AdminOrdersService {
           where: { id: item.productVariantId },
           data: { stockQuantity: { increment: item.quantity } },
         });
+      if (mockQrRefund) {
+        await tx.paymentEvent.create({
+          data: {
+            orderId: order.id,
+            provider: BANCO_ECONOMICO_QR_MOCK,
+            providerEventId: `refunded-${order.qrId}`,
+            eventType: 'qr.refunded',
+            payload: { qrId: order.qrId, bankReference: order.qrBankReference },
+            processedAt: new Date(),
+          },
+        });
+      }
       return {
         id,
         fulfillmentStatus: 'CANCELLED',
-        paymentStatus: paid ? 'REFUND_PENDING' : 'PENDING',
-        refund: paid,
+        paymentStatus,
+        refund,
       };
     });
     if (result.refund) await this.payments.requestRefund(id);

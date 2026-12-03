@@ -56,6 +56,12 @@ interface OrderBody {
   createdAt: string;
   items: OrderItemBody[];
   guestAccessToken?: string;
+  qrPayment?: {
+    qrId: string;
+    imageDataUrl: string;
+    expiresAt: string;
+    bankReference: string | null;
+  } | null;
 }
 
 interface CreateOrderResponse {
@@ -168,6 +174,10 @@ describe('Orders (real PostgreSQL e2e)', () => {
     process.env.CART_MAX_LINE_QUANTITY = '10';
     process.env.CART_TTL_DAYS = '30';
     process.env.ORDER_PAYMENT_TIMEOUT_MINUTES = '30';
+    process.env.QR_MOCK_ENABLED = 'true';
+    process.env.QR_MOCK_TTL_MINUTES = '20';
+    process.env.QR_MOCK_BOB_PER_USD = '7.00';
+    process.env.STRIPE_LEGACY_ENABLED = 'true';
     process.env.STRIPE_SECRET_KEY = 'sk_test_local_fixture';
     process.env.STRIPE_WEBHOOK_SECRET = 'whsec_local_fixture';
     resetValidatedEnvironmentCacheForTests();
@@ -1679,5 +1689,107 @@ describe('Orders (real PostgreSQL e2e)', () => {
 
     await expect(expiration.releaseExpiredOrder(row.id)).resolves.toBe(false);
     expect(await stockOf(fixture('expiration').id)).toBe(5);
+  });
+
+  it('confirms a guest QR once and keeps its stock deducted', async () => {
+    const variant = fixture('expiration');
+    const stockBefore = await stockOf(variant.id);
+    const client = await guestWithItem(variant.id);
+    const payload = {
+      ...shippingPayload(),
+      paymentMethod: 'qr_banco_economico',
+    };
+    const response = await postOrder(client, payload, 'qr-purchase-guest-0001');
+    expectStatus(response, 201);
+    const { order } = orderResponse(response.body);
+    const qr = order.qrPayment!;
+    expect(order.paymentStatus).toBe('PENDING');
+    expect(qr).toMatchObject({
+      amount: (Number(order.total) * 7).toFixed(2),
+      currency: 'BOB',
+      reference: order.orderNumber,
+      merchant: 'MINTED - Banco Económico S.A.',
+      canSimulate: true,
+      bankReference: null,
+    });
+    expect(qr.imageDataUrl).toMatch(/^data:image\/svg\+xml[;,]/);
+    expect(Date.parse(qr.expiresAt)).toBeGreaterThan(Date.now());
+    const duplicate = await postOrder(
+      client,
+      payload,
+      'qr-purchase-guest-0001',
+    );
+    expectStatus(duplicate, 201);
+    expect(orderResponse(duplicate.body)).toMatchObject({
+      idempotencyReplayed: true,
+      order: { orderNumber: order.orderNumber, qrPayment: { qrId: qr.qrId } },
+    });
+
+    const endpoint = '/api/v1/payments/qr/mock-webhook';
+    await withClient(client, client.agent.post(endpoint))
+      .send({ qrId: qr.qrId })
+      .expect(404);
+
+    const approve = () =>
+      withClient(client, client.agent.post(endpoint))
+        .set('X-Order-Access-Token', order.guestAccessToken!)
+        .send({ qrId: qr.qrId })
+        .expect(200);
+    const [first, replay] = await Promise.all([approve(), approve()]);
+    expect(first.body).toEqual(replay.body);
+    expect(first.body).toMatchObject({ status: 'PAID' });
+
+    const paid = await getOrder(
+      client,
+      order.orderNumber,
+      order.guestAccessToken,
+    );
+    expectStatus(paid, 200);
+    const paidOrder = paid.body as OrderBody;
+    expect(paidOrder).toMatchObject({
+      paymentStatus: 'PAID',
+      fulfillmentStatus: 'PROCESSING',
+      qrPayment: { qrId: qr.qrId },
+    });
+    expect(paidOrder.qrPayment?.bankReference).toMatch(/^BANEC-MOCK-/);
+    expect(await stockOf(variant.id)).toBe(stockBefore - 1);
+    const events = await pgClient.query(
+      "SELECT id FROM payment_events WHERE order_id = $1 AND event_type = 'qr.approved'",
+      [order.id],
+    );
+    expect(events.rowCount).toBe(1);
+  });
+
+  it('rejects an expired QR and releases the reserved stock exactly once', async () => {
+    const variant = fixture('expiration');
+    const stockBefore = await stockOf(variant.id);
+    const client = await guestWithItem(variant.id);
+    const response = await postOrder(client, {
+      ...shippingPayload(),
+      paymentMethod: 'qr_banco_economico',
+    });
+    expectStatus(response, 201);
+    const { order } = orderResponse(response.body);
+    expect(await stockOf(variant.id)).toBe(stockBefore - 1);
+    await pgClient.query(
+      "UPDATE orders SET qr_expires_at = now() - interval '1 minute' WHERE id = $1",
+      [order.id],
+    );
+
+    await withClient(
+      client,
+      client.agent.post('/api/v1/payments/qr/mock-webhook'),
+    )
+      .set('X-Order-Access-Token', order.guestAccessToken!)
+      .send({ qrId: order.qrPayment!.qrId })
+      .expect(409);
+    const expiration = app.get(OrderExpirationService);
+    await expect(expiration.releaseExpiredOrder(order.id)).resolves.toBe(true);
+    await expect(expiration.releaseExpiredOrder(order.id)).resolves.toBe(false);
+    expect(await stockOf(variant.id)).toBe(stockBefore);
+    expect(await dbOrder(order.orderNumber)).toMatchObject({
+      fulfillment_status: 'CANCELLED',
+      payment_status: 'FAILED',
+    });
   });
 });

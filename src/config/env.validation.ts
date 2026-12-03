@@ -41,6 +41,12 @@ const environmentSchema = z
       .min(1)
       .max(10_080)
       .default(30),
+    QR_MOCK_ENABLED: z.enum(['true', 'false']).optional(),
+    QR_MOCK_TTL_MINUTES: z.coerce.number().int().min(15).max(30).default(20),
+    QR_MOCK_BOB_PER_USD: z
+      .string()
+      .regex(/^(?:0\.(?!0+$)\d{1,4}|[1-9]\d{0,3}(?:\.\d{1,4})?)$/)
+      .default('7.00'),
     // En producción no hay valor por defecto: detrás de Cloudflare -> Traefik -> API
     // debe ser 2. Un valor incorrecto hace que throttler/login/cart grouping fallen.
     TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).optional(),

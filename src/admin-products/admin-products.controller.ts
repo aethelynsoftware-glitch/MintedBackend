@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   ParseUUIDPipe,
   Post,
@@ -34,6 +35,16 @@ export class AdminProductsController {
   ) {
     response.setHeader('Cache-Control', 'private, no-store');
     return this.products.list(query);
+  }
+  @Get('products/categories')
+  @Header('Cache-Control', 'private, no-store')
+  categories() {
+    return this.products.listCategories();
+  }
+  @Get('products/:id')
+  @Header('Cache-Control', 'private, no-store')
+  product(@Param('id', ParseUUIDPipe) id: string) {
+    return this.products.get(id);
   }
   @Get('inventory/low-stock')
   lowStock(

@@ -136,6 +136,8 @@ export class StockDto {
   @IsInt() @Min(0) @Max(2147483647) stockQuantity!: number;
 }
 export class AdminListDto {
+  @IsOptional() @IsUUID() categoryId?: string;
+
   @IsOptional()
   @IsString()
   @MinLength(1)

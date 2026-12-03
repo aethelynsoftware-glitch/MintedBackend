@@ -12,24 +12,27 @@ managed with Prisma.
 ```bash
 npm install
 cp .env.example .env
-# Replace the local-only POSTGRES_PASSWORD before sharing or deploying this file.
+# Define JWT_SECRET, SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD in .env.
 docker compose up -d --wait
-npm run db:migrate -- --name init
+npm run db:generate
+npm run db:migrate:deploy
+npm run db:seed
 npm run start:dev
 ```
 
-PostgreSQL is bound to `127.0.0.1:5432`. `POSTGRES_PASSWORD` is required by
-Compose. The sample value is only for local development. `DATABASE_URL` must
-point to the same database.
+El entorno local usa PostgreSQL en `127.0.0.1:55432`. Configura
+`POSTGRES_PORT` y `DATABASE_URL` con el mismo puerto. `GET /health` responde
+`200` si PostgreSQL contesta `SELECT 1` y `503` si la consulta falla.
 
 ## Validation and tests
 
 ```bash
 npm run build
 npm run lint
-npm test
-npm run test:e2e
-TEST_DATABASE_URL='postgresql://minted:minted_dev_only@127.0.0.1:5432/minted_test?schema=public' npm run test:db:integration
+npm run typecheck
+npm test -- --runInBand
+npm run test:e2e -- --runInBand
+TEST_DATABASE_URL='postgresql://minted:minted_dev_only@127.0.0.1:55432/minted_test?schema=public' npm run test:db:integration
 ```
 
 The PostgreSQL integration tests require a separate `minted_test` database with
@@ -61,11 +64,12 @@ These records are examples, not real sales or verified customer reviews. The
 command preserves existing demo orders when repeated and refuses conflicting
 order numbers. It does not reserve inventory for fictional orders.
 
-The seed refuses `NODE_ENV=production` unless the operator explicitly passes
-`--allow-production`:
+Para producción, `npm run db:seed:prod` crea el administrador inicial, las
+categorías y la configuración de tienda. Conserva los administradores y la
+configuración existentes. Los productos se cargan por separado desde Admin.
 
 ```bash
-NODE_ENV=production npx tsx prisma/seed.ts --allow-production
+docker compose --env-file .env.production -f docker-compose.prod.yml run --rm seed
 ```
 
 Admin password hashes use Argon2id with `memoryCost: 19456` KiB (`19 MiB`),
@@ -432,8 +436,8 @@ PostgreSQL constraint integration tests require a migrated database:
 
 ```bash
 createdb minted_test
-DATABASE_URL='postgresql://minted:minted_dev_only@127.0.0.1:5432/minted_test?schema=public' npx prisma migrate deploy
-TEST_DATABASE_URL='postgresql://minted:minted_dev_only@127.0.0.1:5432/minted_test?schema=public' npm run test:db:integration
+DATABASE_URL='postgresql://minted:minted_dev_only@127.0.0.1:55432/minted_test?schema=public' npx prisma migrate deploy
+TEST_DATABASE_URL='postgresql://minted:minted_dev_only@127.0.0.1:55432/minted_test?schema=public' npm run test:db:integration
 ```
 
 The test runner refuses to connect unless the database name is exactly
@@ -573,9 +577,38 @@ random bytes; `expires_at` supports cleanup. The seed commit initializes the
 single `store_settings` row. Commit 4 must extend Zod environment validation to
 require `JWT_SECRET` with at least 32 characters and no default value.
 
-## Stripe payments
+## Pago QR Banco Económico en la demo
 
-Configure `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` per instance.
+Envía `paymentMethod: "qr_banco_economico"` al crear la orden. El backend
+reserva inventario y adjunta `qrPayment` con un QR escaneable de simulación,
+monto BOB, comercio, glosa y vencimiento. El total de la orden se conserva en
+USD. `QR_MOCK_BOB_PER_USD` configura la tasa de demostración (7.00 por defecto)
+y `QR_MOCK_TTL_MINUTES` la vigencia (20 minutos por defecto, de 15 a 30).
+
+`POST /api/v1/payments/qr/mock-webhook` recibe `{ "qrId": "…" }`. Requiere
+CSRF y la sesión del dueño o `X-Order-Access-Token` de invitado. Una aprobación
+vigente registra la referencia bancaria simulada, deja el pedido `PROCESSING`
+y el pago `PAID`. El vencimiento de un QR impago permite que `orders:expire`
+libere la reserva, cancele el pedido y marque el pago `FAILED`. La simulación
+está habilitada por defecto en desarrollo y se puede activar en pruebas con
+`QR_MOCK_ENABLED=true`. `NODE_ENV=production` deshabilita la simulación.
+
+Al cancelar un pedido ya pagado con QR demo, Admin registra un reembolso
+simulado y devuelve el stock dentro de la misma transacción.
+
+El punto de integración está en el proveedor QR de `src/payments/`. Para el
+banco real, el adaptador debe emitir el QR bancario y entregar el identificador,
+la imagen y el vencimiento. El endpoint bancario deberá verificar autenticidad,
+monto, moneda y referencia antes de confirmar el pago de forma idempotente.
+La emisión simulada es local y se ejecuta dentro de la transacción de checkout.
+Para una emisión por red, usa una clave estable de idempotencia y contempla
+la conciliación si el proveedor acepta la solicitud y se revierte la transacción.
+
+## Stripe para pagos históricos
+
+Configure `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` only in instances
+that need to reconcile existing Stripe transactions. New PaymentIntents
+require explicit `STRIPE_LEGACY_ENABLED=true`.
 `POST /api/v1/payments/create-intent` accepts an order UUID and requires the
 owner session or the guest order token, plus CSRF protection. Amounts are
 calculated from the persisted order in USD. An ambiguous creation attempt
@@ -594,9 +627,14 @@ logs at the proxy and application layers.
 
 ## Administración de catálogo e inventario
 
+`GET /api/v1/admin/orders` filtra en PostgreSQL por `status`, `paymentStatus`
+y `paymentMethod`. `search` admite número de orden, cliente, correo o referencia
+bancaria. El listado de pedidos y el de productos aceptan `page` y `limit` y
+devuelven un total y el número de páginas en `meta`.
+
 Solo `ADMIN` puede usar `/api/v1/admin/products` y
 `/api/v1/admin/inventory/low-stock`; las mutaciones requieren CSRF vinculado a
-la sesión. El listado acepta `page`, `limit`, `status` y `search` (subcadena
+la sesión. El listado acepta `categoryId`, `status` y `search` (subcadena
 sin distinción de mayúsculas en nombre o SKU). Los índices trigram y de fecha
 respaldan las consultas; patrones de menos de tres caracteres pueden seguir
 requiriendo más trabajo en PostgreSQL. Las alertas listan todas las variantes
@@ -649,7 +687,8 @@ el total posterior a descuentos de `PAID` y `REFUND_PENDING`, excluyendo
 dos decimales. Los pagos pendientes de reembolso cuentan como no reembolsados
 hasta que se confirmen. No se modelan reembolsos parciales ni fechas contables
 de cobro/reembolso: estas métricas no son un libro contable histórico. Moneda:
-USD, acorde con el flujo de pagos actual.
+USD, la moneda contable del catálogo y las órdenes. El monto de cada QR se
+guarda también en BOB.
 
 La respuesta incluye órdenes por estado, serie con periodos vacíos en cero,
 clientes `CUSTOMER` creados en el periodo, variantes con stock ≤ 5 y cinco
@@ -664,7 +703,7 @@ fecha y el índice de clientes por rol/fecha respaldan los filtros del periodo.
 `GET /api/v1/admin/settings` y `PUT /api/v1/admin/settings` requieren `ADMIN`,
 y la actualización requiere además CSRF. Los importes se aceptan con hasta dos
 decimales y se devuelven como cadenas de dos decimales. La moneda está limitada
-a `USD`, que es la moneda implementada por Stripe. `enableDiscounts` se guarda
+a `USD`. `enableDiscounts` se guarda
 como ajuste; no crea por sí solo reglas de cupones o descuentos.
 
 `POST /api/v1/admin/demo/reset` requiere el cuerpo `{"confirm":"RESET_DEMO"}`,
@@ -688,15 +727,14 @@ base de demostración aislada y no la conectes a una pasarela real.
    el runtime de producción no incluye Prisma CLI. No ejecutes seeds demo en
    producción.
 2. Configura en el gestor de secretos de Coolify `DATABASE_URL`, `JWT_SECRET`,
-   `CORS_ORIGIN` exacto, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`,
+   `CORS_ORIGIN` exacto,
    `MAIL_TRANSPORT`, `MAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
    `SMTP_PASSWORD`, `TRUST_PROXY_HOPS` y, solo si corresponde,
    `COOKIE_DOMAIN` y `CLOUDFLARE_PROXY_CIDRS`. Usa HTTPS y ajusta el número de
    saltos a la cadena real; `DEMO_RESET_ENABLED=false`. No publiques valores
    secretos en logs, imágenes ni variables `VITE_*`.
 3. En Cloudflare Pages conecta el repositorio frontend, ejecuta `npm ci` y
-   `npm run build` y publica `dist`. Define `VITE_STRIPE_PUBLISHABLE_KEY` con
-   la clave publicable correspondiente al entorno. **Pages estático no crea el
+   `npm run build` y publica `dist`. **Pages estático no crea el
    proxy `/api`:** configura explícitamente un proxy inverso de mismo origen
    que dirija `/api/*` a la API, preserve método, cuerpo crudo, query, cookies,
    cabeceras de firma y múltiples `Set-Cookie`, y aplique bypass de caché a la
@@ -704,10 +742,9 @@ base de demostración aislada y no la conectes a una pasarela real.
    de Vite solo afecta desarrollo local; `VITE_API_PROXY_TARGET` permite elegir
    su destino local y no configura el proxy de producción.
 4. Usa `SameSite=Lax` y `Secure` sobre HTTPS; configura dominio host-only o
-   compartido por tienda según el diseño de origen. Registra el webhook Stripe
-   `/api/v1/payments/webhook` para `payment_intent.succeeded`,
-   `payment_intent.payment_failed` y `refund.updated`; valida entrega y firma
-   de bytes crudos y evita registrar secretos en proxy, CDN y aplicación.
+   compartido por tienda según el diseño de origen. Si hay cobros históricos de
+   Stripe por conciliar, configura las claves de esa instancia y registra
+   `/api/v1/payments/webhook` para sus eventos de pago y reembolso.
 5. En Scheduled Tasks de la aplicación Coolify, selecciona el contenedor API
    en ejecución y programa los comandos siguientes. La frecuencia de correo y
    reembolsos es una recomendación operativa, ajustable según volumen:
@@ -715,7 +752,7 @@ base de demostración aislada y no la conectes a una pasarela real.
    | Cron | Comando en el contenedor | Función |
    | --- | --- | --- |
    | `* * * * *` | `npm run mail:dispatch` | Despachar hasta 10 correos pendientes. |
-   | `*/5 * * * *` | `npm run payments:refunds` | Reintentar y conciliar reembolsos pendientes. |
+   | `*/5 * * * *` | `npm run payments:refunds` | Conciliar reembolsos históricos de Stripe, cuando corresponda. |
    | `* * * * *` | `npm run orders:expire` | Liberar hasta 100 órdenes vencidas. |
 
    Coolify ejecuta cada comando en el contenedor elegido y usa la zona horaria
@@ -724,7 +761,25 @@ base de demostración aislada y no la conectes a una pasarela real.
    es al menos una vez, no exactamente una vez. Si una ejecución cae después de
    la aceptación SMTP puede duplicarse. No reintentes ciegamente reembolsos
    ambiguos de más de 23 horas: concílialos con Stripe.
-6. Antes de producción: prueba en navegador login, refresh, CSRF, carrito,
-   checkout, webhook y pago Stripe sandbox; valida el proxy y las cookies,
-   revisa `npm audit` de ambos repositorios y configura alertas y backups.
-   El pago sandbox y el proxy de producción no quedan verificados por esta guía.
+6. Antes de producción, valida en navegador el inicio de sesión, la renovación
+   de cookies, CSRF, el carrito y el proxy. Verifica el checkout con la pasarela
+   bancaria autorizada antes de habilitar cobros. Configura alertas y respaldos.
+
+## Ejecutar con Docker Compose en producción
+
+Define `POSTGRES_PASSWORD`, `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGIN` y
+`TRUST_PROXY_HOPS` en `.env.production`. En `DATABASE_URL` usa el host
+`postgres:5432`. Configura `MAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` y
+`SMTP_PASSWORD` para despacho real. Para el seed, define también
+`SEED_ADMIN_EMAIL` y `SEED_ADMIN_PASSWORD` de al menos 16 caracteres.
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml config --quiet
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+docker compose --env-file .env.production -f docker-compose.prod.yml run --rm seed
+```
+
+La API y los workers arrancan después de aplicar las migraciones. PostgreSQL
+se mantiene en la red interna de Compose. La API se publica en loopback para
+el proxy HTTPS, con `API_HOST_PORT=3000` por defecto. Los workers de expiración
+y correo ejecutan sus lotes en bucle. La simulación QR queda desactivada.

@@ -15,6 +15,7 @@ export const API_PAYMENT_METHODS = [
   'credit_card',
   'paypal',
   'transfer',
+  'qr_banco_economico',
 ] as const;
 
 export type ApiPaymentMethod = (typeof API_PAYMENT_METHODS)[number];

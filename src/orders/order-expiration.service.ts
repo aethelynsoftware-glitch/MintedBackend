@@ -24,6 +24,8 @@ export class OrderExpirationService {
       const released = await transaction.$queryRaw<Array<{ id: string }>>`
         UPDATE orders
         SET fulfillment_status = 'CANCELLED'::fulfillment_status,
+            payment_status = CASE WHEN qr_expires_at IS NULL
+              THEN payment_status ELSE 'FAILED'::payment_status END,
             stock_released_at = now(),
             updated_at = now()
         WHERE id = ${orderId}::uuid
@@ -31,7 +33,8 @@ export class OrderExpirationService {
           AND stock_released_at IS NULL
           AND fulfillment_status = 'PENDING'::fulfillment_status
           AND payment_status = 'PENDING'::payment_status
-          AND created_at <= ${cutoff}
+          AND (qr_expires_at <= ${now} OR
+            (qr_expires_at IS NULL AND created_at <= ${cutoff}))
         RETURNING id::text AS id
       `;
 
@@ -74,7 +77,10 @@ export class OrderExpirationService {
         stockReleasedAt: null,
         fulfillmentStatus: FulfillmentStatus.PENDING,
         paymentStatus: PaymentStatus.PENDING,
-        createdAt: { lte: cutoff },
+        OR: [
+          { qrExpiresAt: { lte: now } },
+          { qrExpiresAt: null, createdAt: { lte: cutoff } },
+        ],
       },
       orderBy: { createdAt: 'asc' },
       select: { id: true },

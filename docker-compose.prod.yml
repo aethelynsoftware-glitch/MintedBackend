@@ -1,0 +1,105 @@
+name: minted-production
+
+x-app-env: &app-env
+  NODE_ENV: production
+  DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for the postgres service}
+  JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+  CORS_ORIGIN: ${CORS_ORIGIN:?Set CORS_ORIGIN}
+  TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:?Set TRUST_PROXY_HOPS}
+  COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
+  CLOUDFLARE_PROXY_CIDRS: ${CLOUDFLARE_PROXY_CIDRS:-}
+  QR_MOCK_ENABLED: 'false'
+
+x-runtime: &runtime
+  image: minted-backend:${MINTED_IMAGE_TAG:-production}
+  build:
+    context: .
+    target: production
+  environment: *app-env
+  init: true
+  restart: unless-stopped
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-minted}
+      POSTGRES_USER: ${POSTGRES_USER:-minted}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    image: minted-backend-migration:${MINTED_IMAGE_TAG:-production}
+    build:
+      context: .
+      target: migration
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL for the postgres service}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *runtime
+    environment:
+      <<: *app-env
+      STRIPE_LEGACY_ENABLED: 'false'
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+    ports:
+      - '127.0.0.1:${API_HOST_PORT:-3000}:3000'
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health').then(r => { if (!r.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  orders-expire:
+    <<: *runtime
+    command:
+      - /bin/sh
+      - -c
+      - while true; do npm run orders:expire; sleep 60; done
+
+  mail-dispatch:
+    <<: *runtime
+    environment:
+      <<: *app-env
+      MAIL_FROM: ${MAIL_FROM:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    command:
+      - /bin/sh
+      - -c
+      - while true; do npm run mail:dispatch; sleep 30; done
+
+  seed:
+    <<: *runtime
+    profiles: [bootstrap]
+    restart: 'no'
+    environment:
+      <<: *app-env
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+    command: [npm, run, 'db:seed:prod']
+
+volumes:
+  postgres_data:

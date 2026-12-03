@@ -44,6 +44,7 @@ enum PaymentMethod {
   CREDIT_CARD @map("credit_card")
   PAYPAL      @map("paypal")
   TRANSFER    @map("transfer")
+  QR_BANCO_ECONOMICO @map("qr_banco_economico")
 
   @@map("payment_method")
 }
@@ -187,6 +188,15 @@ model Order {
   stripeRefundStartedAt   DateTime?         @map("stripe_refund_started_at") @db.Timestamptz(3)
   stripeIntentStartedAt   DateTime?         @map("stripe_intent_started_at") @db.Timestamptz(3)
   stripePaymentIntentId   String?           @unique @map("stripe_payment_intent_id") @db.VarChar(255)
+  qrId                    String?           @unique @map("qr_id") @db.VarChar(255)
+  qrProvider              String?           @map("qr_provider") @db.VarChar(40)
+  qrAmount                Decimal?          @map("qr_amount") @db.Decimal(14, 2)
+  qrCurrency              String?           @map("qr_currency") @db.Char(3)
+  qrMerchant              String?           @map("qr_merchant") @db.VarChar(160)
+  qrImageDataUrl          String?           @map("qr_image_data_url") @db.Text
+  qrExpiresAt             DateTime?         @map("qr_expires_at") @db.Timestamptz(3)
+  qrBankReference         String?           @unique @map("qr_bank_reference") @db.VarChar(128)
+  qrPaidAt                DateTime?         @map("qr_paid_at") @db.Timestamptz(3)
   trackingCode            String?           @map("tracking_code") @db.VarChar(128)
   notes                   String?           @db.Text
   stockDeductedAt         DateTime?         @map("stock_deducted_at") @db.Timestamptz(3)
@@ -213,6 +223,8 @@ model Order {
   @@index([customerName(ops: raw("gin_trgm_ops"))], type: Gin, map: "orders_admin_name_trgm_idx")
   @@index([customerEmail(ops: raw("gin_trgm_ops"))], type: Gin, map: "orders_admin_email_trgm_idx")
   @@index([createdAt(sort: Desc), id(sort: Desc)], map: "orders_admin_created_id_idx")
+  @@index([qrExpiresAt], map: "orders_qr_expires_at_idx")
+  @@index([qrBankReference(ops: raw("gin_trgm_ops"))], type: Gin, map: "orders_qr_bank_reference_trgm_idx")
   @@map("orders")
 }
 

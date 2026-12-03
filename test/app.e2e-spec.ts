@@ -33,6 +33,7 @@ jest.mock('../generated/prisma/client', () => ({
 
 describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
+  const queryRaw = jest.fn().mockResolvedValue([{ '?column?': 1 }]);
   const session = {
     accessToken: 'test-access-token',
     refreshToken: 'test-refresh-token',
@@ -80,6 +81,7 @@ describe('AppController (e2e)', () => {
     })
       .overrideProvider(PrismaService)
       .useValue({
+        $queryRaw: queryRaw,
         user: {
           findUnique: jest.fn().mockResolvedValue({
             id: session.user.id,
@@ -102,11 +104,20 @@ describe('AppController (e2e)', () => {
     await app.init();
   });
 
-  it('/health (GET)', () => {
-    return request(app.getHttpServer())
+  it('checks PostgreSQL before reporting a healthy API', async () => {
+    await request(app.getHttpServer())
       .get('/health')
       .expect(200)
       .expect({ status: 'ok' });
+    expect(queryRaw).toHaveBeenCalledWith(['SELECT 1']);
+  });
+
+  it('reports an unavailable API when PostgreSQL fails', async () => {
+    queryRaw.mockRejectedValueOnce(new Error('Database unavailable'));
+    await request(app.getHttpServer())
+      .get('/health')
+      .expect(503)
+      .expect({ status: 'unavailable' });
   });
 
   it('/api/v1 (GET)', () => {

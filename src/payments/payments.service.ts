@@ -26,6 +26,8 @@ export class PaymentsService {
     userId: string | undefined,
     token: string | undefined,
   ) {
+    if (process.env.STRIPE_LEGACY_ENABLED !== 'true')
+      throw new NotFoundException('Método de pago no disponible');
     const stripe = this.stripe();
     // Record an attempt before the network call. Stripe can prune idempotency
     // keys after 24 hours; never start a new ambiguous retry after 23 hours.
@@ -45,6 +47,7 @@ export class PaymentsService {
       )
         throw new NotFoundException('Orden no encontrada');
       if (
+        order.paymentMethod === 'QR_BANCO_ECONOMICO' ||
         order.paymentStatus !== 'PENDING' ||
         order.fulfillmentStatus !== 'PENDING' ||
         !order.stockDeductedAt ||
@@ -74,6 +77,7 @@ export class PaymentsService {
         )
           throw new NotFoundException('Orden no encontrada');
         if (
+          order.paymentMethod === 'QR_BANCO_ECONOMICO' ||
           order.paymentStatus !== 'PENDING' ||
           order.fulfillmentStatus !== 'PENDING' ||
           !order.stockDeductedAt ||

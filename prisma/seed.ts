@@ -46,14 +46,10 @@ async function seedAdmin(
 }
 
 async function main(): Promise<void> {
-  const allowProduction = process.argv.includes('--allow-production');
-  if (process.env.NODE_ENV === 'production' && !allowProduction) {
-    throw new Error(
-      'Refusing to seed production. Pass --allow-production to proceed explicitly.',
-    );
-  }
-
   const environment = validateEnvironment(process.env);
+  if (environment.NODE_ENV === 'production') {
+    throw new Error('Use npm run db:seed:prod in production.');
+  }
   const seedEnvironment = seedEnvironmentSchema.parse(process.env);
   const email = seedEnvironment.SEED_ADMIN_EMAIL.trim().toLowerCase();
   const passwordHash = await hashPassword(seedEnvironment.SEED_ADMIN_PASSWORD);

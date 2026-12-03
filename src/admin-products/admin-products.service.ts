@@ -17,6 +17,12 @@ import {
   VariantDto,
 } from './admin-products.dto';
 
+const productRelations = {
+  variants: { orderBy: { id: 'asc' } },
+  images: { orderBy: { displayOrder: 'asc' } },
+  category: true,
+} satisfies Prisma.ProductInclude;
+
 @Injectable()
 export class AdminProductsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -61,6 +67,7 @@ export class AdminProductsService {
     const search = query.search?.replaceAll('_', '\\_');
     const where: Prisma.ProductWhereInput = {
       ...(query.status ? { status: query.status } : {}),
+      ...(query.categoryId ? { categoryId: query.categoryId } : {}),
       ...(search
         ? {
             OR: [
@@ -74,11 +81,7 @@ export class AdminProductsService {
       [
         this.prisma.product.findMany({
           where,
-          include: {
-            variants: { orderBy: { id: 'asc' } },
-            images: { orderBy: { displayOrder: 'asc' } },
-            category: true,
-          },
+          include: productRelations,
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           skip: (query.page - 1) * query.limit,
           take: query.limit,
@@ -97,6 +100,23 @@ export class AdminProductsService {
       },
     };
   }
+
+  get(id: string) {
+    return this.mapErrors(() =>
+      this.prisma.product.findUniqueOrThrow({
+        where: { id },
+        include: productRelations,
+      }),
+    );
+  }
+
+  listCategories() {
+    return this.prisma.category.findMany({
+      select: { id: true, name: true, slug: true },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+  }
+
   async lowStock(query: InventoryListDto) {
     const where: Prisma.ProductVariantWhereInput = {
       stockQuantity: { lte: 5 },
