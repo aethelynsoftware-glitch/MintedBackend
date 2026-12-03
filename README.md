@@ -54,6 +54,13 @@ product/order, so it can be run repeatedly without creating duplicates.
 npm run db:seed
 ```
 
+For the local demo only, after registering `cliente@minted.demo`, opt in to
+fictional orders and reviews with `npm run db:seed -- --demo-history`. This
+requires development mode and the local `minted` database on `127.0.0.1:55432`.
+These records are examples, not real sales or verified customer reviews. The
+command preserves existing demo orders when repeated and refuses conflicting
+order numbers. It does not reserve inventory for fictional orders.
+
 The seed refuses `NODE_ENV=production` unless the operator explicitly passes
 `--allow-production`:
 

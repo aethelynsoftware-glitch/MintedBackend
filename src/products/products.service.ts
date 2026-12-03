@@ -55,6 +55,14 @@ export interface ProductDetailResponse {
   style: string | null;
   rating: string;
   reviewsCount: number;
+  reviews: Array<{
+    id: string;
+    title: string | null;
+    comment: string;
+    rating: number;
+    isVerifiedPurchase: boolean;
+    createdAt: Date;
+  }>;
   category: { id: string; name: string; slug: string };
   images: Array<{
     id: string;
@@ -115,6 +123,18 @@ export class ProductsService {
         style: true,
         ratingCache: true,
         reviewsCountCache: true,
+        reviews: {
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          select: {
+            id: true,
+            title: true,
+            comment: true,
+            rating: true,
+            isVerifiedPurchase: true,
+            createdAt: true,
+          },
+        },
         category: { select: { id: true, name: true, slug: true } },
         images: {
           orderBy: [{ displayOrder: 'asc' }, { id: 'asc' }],
@@ -210,6 +230,7 @@ export class ProductsService {
       style: product.style,
       rating: product.ratingCache.toFixed(2),
       reviewsCount: product.reviewsCountCache,
+      reviews: product.reviews,
       category: product.category,
       images: product.images,
       variants,

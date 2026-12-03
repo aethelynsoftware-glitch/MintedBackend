@@ -156,6 +156,104 @@ export const catalog: DemoProduct[] = [
   },
 ];
 
+// Additional demo pieces reuse the existing variant logic and stable identifiers.
+const additions: Array<{
+  base: number;
+  name: string;
+  sku: string;
+  slug: string;
+  price: string;
+  description: string;
+  image: string;
+}> = [
+  {
+    base: 0,
+    name: 'Camiseta Essential',
+    sku: 'MNT-TSH-007',
+    slug: 'camiseta-essential',
+    price: '38.00',
+    description: 'Una camiseta de líneas limpias para llevar todos los días.',
+    image: 'photo-1521572163474-6864f9cf17ab',
+  },
+  {
+    base: 0,
+    name: 'Camiseta Boxy',
+    sku: 'MNT-TSH-008',
+    slug: 'camiseta-boxy',
+    price: '42.00',
+    description: 'Silueta amplia y tacto suave para un armario versátil.',
+    image: 'photo-1503341504253-dff4815485f1',
+  },
+  {
+    base: 1,
+    name: 'Sudadera Essential',
+    sku: 'MNT-HOD-009',
+    slug: 'sudadera-essential',
+    price: '69.00',
+    description: 'Una capa cómoda de felpa con acabado minimalista.',
+    image: 'photo-1556821840-3a63f95609a7',
+  },
+  {
+    base: 1,
+    name: 'Hoodie Studio',
+    sku: 'MNT-HOD-010',
+    slug: 'hoodie-studio',
+    price: '82.00',
+    description: 'Capucha envolvente y corte relajado para cada estación.',
+    image: 'photo-1578681994506-b8f463449011',
+  },
+  {
+    base: 2,
+    name: 'Pantalón Straight',
+    sku: 'MNT-PNT-011',
+    slug: 'pantalon-straight',
+    price: '78.00',
+    description: 'Corte recto y construcción práctica para el día a día.',
+    image: 'photo-1473966968600-fa801b869a1a',
+  },
+  {
+    base: 2,
+    name: 'Pantalón Relaxed',
+    sku: 'MNT-PNT-012',
+    slug: 'pantalon-relaxed',
+    price: '88.00',
+    description: 'Una silueta relajada que combina comodidad y estructura.',
+    image: 'photo-1624378439575-d8705ad7ae80',
+  },
+  {
+    base: 4,
+    name: 'Chaqueta Utility',
+    sku: 'MNT-JCK-013',
+    slug: 'chaqueta-utility',
+    price: '135.00',
+    description: 'Una capa funcional de inspiración urbana.',
+    image: 'photo-1591047139829-d91aecb6caea',
+  },
+  {
+    base: 5,
+    name: 'Sneakers Everyday',
+    sku: 'MNT-SNK-014',
+    slug: 'sneakers-everyday',
+    price: '110.00',
+    description: 'Calzado de líneas esenciales para acompañar cada paso.',
+    image: 'photo-1549298916-b41d501d3772',
+  },
+];
+for (const item of additions) {
+  const base = catalog[item.base];
+  if (!base) throw new Error(`Missing base product for ${item.sku}`);
+  catalog.push({
+    ...base,
+    ...item,
+    image: `https://images.unsplash.com/${item.image}?auto=format&fit=crop&w=1000&q=80`,
+    imageHover: undefined,
+    badge: ProductBadge.NUEVO,
+    rating: '0',
+    reviewsCount: 0,
+    stock: 24,
+  });
+}
+
 function slugify(value: string): string {
   return value
     .normalize('NFD')
@@ -219,15 +317,20 @@ export async function seedCatalog(tx: Prisma.TransactionClient): Promise<void> {
         slug: item.slug,
         description: item.description,
         specifications: {
-          materials: '100% Algodón Premium Peinado',
+          materials:
+            item.category === 'Accesorios'
+              ? 'Consulta los materiales de esta pieza con nuestro equipo.'
+              : item.category === 'Chaquetas'
+                ? 'Tejido exterior resistente con acabado suave.'
+                : 'Tejido de algodón de tacto suave.',
           care: 'Lavar a máquina en agua fría. No usar blanqueador. Secar al aire.',
           shipping:
             'Envío gratis en compras superiores a $100. Entrega en 3-5 días hábiles.',
         },
         price: new Prisma.Decimal(item.price),
         badge: item.badge,
-        ratingCache: new Prisma.Decimal(item.rating),
-        reviewsCountCache: item.reviewsCount,
+        ratingCache: new Prisma.Decimal(0),
+        reviewsCountCache: 0,
         status: item.status,
       },
       update: {
@@ -236,18 +339,35 @@ export async function seedCatalog(tx: Prisma.TransactionClient): Promise<void> {
         name: item.name,
         description: item.description,
         specifications: {
-          materials: '100% Algodón Premium Peinado',
+          materials:
+            item.category === 'Accesorios'
+              ? 'Consulta los materiales de esta pieza con nuestro equipo.'
+              : item.category === 'Chaquetas'
+                ? 'Tejido exterior resistente con acabado suave.'
+                : 'Tejido de algodón de tacto suave.',
           care: 'Lavar a máquina en agua fría. No usar blanqueador. Secar al aire.',
           shipping:
             'Envío gratis en compras superiores a $100. Entrega en 3-5 días hábiles.',
         },
         price: new Prisma.Decimal(item.price),
         badge: item.badge,
-        ratingCache: new Prisma.Decimal(item.rating),
-        reviewsCountCache: item.reviewsCount,
         status: item.status,
       },
       select: { id: true },
+    });
+
+    // Keep the public rating cache consistent with real reviews, including on reseed.
+    const reviewStats = await tx.review.aggregate({
+      where: { productId: product.id },
+      _avg: { rating: true },
+      _count: { _all: true },
+    });
+    await tx.product.update({
+      where: { id: product.id },
+      data: {
+        ratingCache: new Prisma.Decimal(reviewStats._avg.rating ?? 0),
+        reviewsCountCache: reviewStats._count._all,
+      },
     });
 
     const images = [

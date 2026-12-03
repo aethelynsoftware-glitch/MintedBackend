@@ -10,6 +10,7 @@ import {
 } from '../src/store-settings/demo-seed';
 import { hashPassword } from '../src/security/password-hasher';
 import { validateEnvironment } from '../src/config/env.validation';
+import { seedDemoHistory } from './demo-history';
 
 const seedEnvironmentSchema = z.object({
   SEED_ADMIN_EMAIL: z.string().email(),
@@ -65,6 +66,10 @@ async function main(): Promise<void> {
       await seedCatalog(tx);
       await seedStoreSettings(tx);
       await seedAdmin(tx, email, passwordHash);
+      if (process.argv.includes('--demo-history')) {
+        await seedDemoHistory(tx);
+        await seedCatalog(tx); // Recalculate review caches after inserting demo reviews.
+      }
     });
     console.log(
       `Seed completed: ${catalog.length} catalog products, one admin, and store settings.`,

@@ -7,6 +7,7 @@ import { AnalyticsQueryDto } from './analytics-query.dto';
 type SummaryRow = {
   totalOrders: bigint;
   salesOrders: bigint;
+  activeCustomers: bigint;
   grossRevenue: Prisma.Decimal;
   netRevenue: Prisma.Decimal;
 };
@@ -33,6 +34,7 @@ export class AdminAnalyticsService {
         const rows = await tx.$queryRaw<SummaryRow[]>`
         SELECT count(*) AS "totalOrders",
           count(*) FILTER (WHERE payment_status IN ('PAID','REFUND_PENDING')) AS "salesOrders",
+          count(DISTINCT user_id) AS "activeCustomers",
           COALESCE(sum(subtotal + shipping_cost) FILTER (WHERE payment_status IN ('PAID','REFUND_PENDING','REFUNDED')),0)::numeric AS "grossRevenue",
           COALESCE(sum(total) FILTER (WHERE payment_status IN ('PAID','REFUND_PENDING')),0)::numeric AS "netRevenue"
         FROM orders WHERE created_at >= ${start} AND created_at < ${end}
@@ -55,6 +57,15 @@ export class AdminAnalyticsService {
           COALESCE(amounts.gross,0)::numeric AS "grossRevenue", COALESCE(amounts.net,0)::numeric AS "netRevenue"
         FROM periods LEFT JOIN amounts USING (bucket) ORDER BY periods.bucket
       `;
+        const topProducts = await tx.$queryRaw<
+          Array<{ name: string; units: bigint }>
+        >`
+          SELECT oi.product_name AS name, sum(oi.quantity)::bigint AS units
+          FROM order_items oi JOIN orders o ON o.id = oi.order_id
+          WHERE o.created_at >= ${start} AND o.created_at < ${end}
+            AND o.payment_status IN ('PAID', 'REFUND_PENDING')
+          GROUP BY oi.product_name ORDER BY units DESC, name ASC LIMIT 5
+        `;
         const newCustomers = await tx.user.count({
           where: { role: 'CUSTOMER', createdAt: { gte: start, lt: end } },
         });
@@ -107,9 +118,14 @@ export class AdminAnalyticsService {
                   .toFixed(2)
               : '0.00',
             newCustomers,
+            activeCustomers: safeCount(summary.activeCustomers),
             lowStockVariants,
           },
           orderStatuses,
+          topProducts: topProducts.map((row) => ({
+            name: row.name,
+            units: safeCount(row.units),
+          })),
           revenueSeries: series.map((row) => ({
             date: row.bucket,
             grossRevenue: new Prisma.Decimal(row.grossRevenue).toFixed(2),

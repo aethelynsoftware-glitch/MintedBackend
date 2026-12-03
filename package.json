@@ -26,7 +26,8 @@
     "test:e2e": "NODE_OPTIONS=\"$NODE_OPTIONS --experimental-vm-modules\" jest --config ./test/jest-e2e.json",
     "mail:dispatch": "node dist/src/outbox-worker.js",
     "payments:refunds": "node dist/src/refund-worker.js",
-    "orders:expire": "node dist/src/expiration-worker.js"
+    "orders:expire": "node dist/src/expiration-worker.js",
+    "typecheck": "tsc --noEmit --incremental false -p tsconfig.typecheck.json"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",
