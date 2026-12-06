@@ -7,10 +7,10 @@ Base: origin/main `eed65ff547dd458eb07a1500f951f9b8b8cc9b7a`. `Dockerfile.render
 ## Evidencia local
 
 - `npm ci` correcto; la instalación reportó 19 vulnerabilidades moderadas. Tras generar Prisma con `npm run db:generate`, `npm run lint`, `npm run typecheck`, `npm run build` y `npm test` pasaron (17 suites, 65 pruebas). Sin generar el cliente, los cuatro fallaron en la primera ejecución.
-- La auditoría identifica avisos de glob y minimatch propagados por herramientas de desarrollo; `npm audit --omit=dev` reportó cero, pero la imagen Render conserva devDependencies para Prisma. Se actualizó una versión compatible de minimatch de 11.0.9 a 11.0.10 y persisten 19 avisos moderados; detalles, exposición y opciones en `DEPENDENCY-AUDIT.md`.
+- La auditoría identifica 19 avisos moderados de glob y minimatch propagados por herramientas de desarrollo. Los builds siguen instalándolas; las imágenes locales finales `paas` y Render ahora instalan solo dependencias de ejecución, incluyen Prisma explícitamente, obtuvieron cero avisos con `npm audit --omit=dev` y no contienen directorios de paquetes glob, minimatch ni jest. Esto no certifica la imagen base ni sustituye el análisis del despliegue; detalles en `DEPENDENCY-AUDIT.md`.
 - PostgreSQL aislado: migración y seed ejecutados dos veces; el seed rechazó una identidad de cliente coincidente. `npm run test:db:integration` pasó 12 pruebas tras proporcionar `TEST_DATABASE_URL`; el primer intento falló por omitir esta variable.
 - E2E QR autorizado en PostgreSQL aislado `minted_test`: `npm run test:e2e -- --runInBand orders-postgres.e2e-spec.ts -t QR` pasó 2 pruebas (30 omitidas por filtro). Cubre aprobación idempotente, acceso denegado y expiración con devolución de inventario; el test usa desarrollo y no valida Pages ni producción.
-- Las imágenes `paas` y `Dockerfile.render` compilaron y arrancaron sin SMTP real; `/health` devolvió 200, también tras reiniciar `paas`. `orders:expire` terminó correctamente; `mail:dispatch` falló sin SMTP. La entrada detuvo el arranque en fallos simulados de migración y seed.
+- Las imágenes reducidas `paas` y `Dockerfile.render` compilaron y arrancaron sin SMTP real; `/health` devolvió 200, también tras reiniciar `paas`. En una base aislada nueva `paas` aplicó las migraciones y ejecutó el seed; fallos de conexión de migración o credencial de seed detuvieron el arranque. En la imagen anterior `orders:expire` terminó correctamente y `mail:dispatch` falló sin SMTP.
 
 ## Bloqueos y siguientes acciones
 
