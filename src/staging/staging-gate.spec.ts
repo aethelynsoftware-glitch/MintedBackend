@@ -21,7 +21,9 @@ describe('staging ingress gate', () => {
       { STRIPE_SECRET_KEY: 'fixture' },
       { STRIPE_WEBHOOK_SECRET: 'fixture' },
       { MAIL_TRANSPORT: 'mock' },
+      { MAIL_FROM: 'fixture' },
       { SMTP_HOST: 'fixture' },
+      { SMTP_PORT: '465' },
       { STAGING_GATE_SECRET: undefined },
       { STAGING_GATE_SECRET: '0'.repeat(64) },
     ]) {

@@ -15,7 +15,9 @@ export function validateStagingSettings(
     env.STRIPE_SECRET_KEY ||
     env.STRIPE_WEBHOOK_SECRET ||
     env.MAIL_TRANSPORT ||
+    env.MAIL_FROM ||
     env.SMTP_HOST ||
+    env.SMTP_PORT ||
     env.SMTP_USER ||
     env.SMTP_PASSWORD
   ) {
