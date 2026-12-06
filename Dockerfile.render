@@ -1,0 +1,11 @@
+FROM node:24.14.0-alpine3.22
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN DATABASE_URL=postgresql://build:build@localhost:5432/build?schema=public npm run db:generate
+RUN npm run build
+ENV NODE_ENV=production
+USER node
+EXPOSE 3000
+CMD ["sh", "scripts/start-paas.sh"]
