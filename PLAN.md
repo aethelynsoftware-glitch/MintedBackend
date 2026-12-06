@@ -19,3 +19,5 @@ Las tareas permanecen pendientes hasta disponer de evidencia y PRs revisados. Co
 - [ ] QA: comprobar CSRF, cookies y login admin de aethelynsoftware@gmail.com sin registrar credenciales ni tokens, además de acceso denegado cuando corresponda.
 - [ ] QA: comprobar catálogo, carrito y creación de orden mediante el dominio Pages, con idempotencia e inventario y QR mock; usar datos y producto de prueba acordados, sin cobro real. Verificar o limpiar los datos de prueba mediante un procedimiento seguro y autorizado.
 - [ ] QA: adjuntar evidencia sin secretos, confirmar estado de workers y limitaciones reales, y actualizar STATUS.md mediante PR.
+
+Preparación local propuesta: entorno QR efímero `NODE_ENV=test` en Docker, sin seed productivo ni datos reales. Su ejecución no completa la verificación independiente de Pages ni la Fase 3.
