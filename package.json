@@ -12,6 +12,7 @@
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/src/main.js",
+    "start:staging": "node dist/src/staging-main.js",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" prisma.config.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",

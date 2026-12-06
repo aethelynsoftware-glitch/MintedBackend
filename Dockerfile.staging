@@ -1,0 +1,25 @@
+FROM node:24.14.0-alpine3.22 AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN DATABASE_URL=postgresql://fixture@127.0.0.1:5432/fixture npm run db:generate
+RUN npm run build
+
+FROM node:24.14.0-alpine3.22 AS runtime-dependencies
+WORKDIR /app
+COPY package.json package-lock.json ./
+ENV NODE_ENV=production
+RUN npm ci --omit=dev --ignore-scripts \
+    && rm -rf node_modules/prisma node_modules/.bin/prisma
+
+FROM node:24.14.0-alpine3.22
+WORKDIR /app
+ENV NODE_ENV=test
+COPY --from=runtime-dependencies --chown=node:node /app/node_modules ./node_modules
+COPY --from=build --chown=node:node /app/package.json ./package.json
+COPY --from=build --chown=node:node /app/dist ./dist
+COPY --from=build --chown=node:node /app/generated ./generated
+USER node
+EXPOSE 3000
+CMD ["npm", "run", "start:staging"]
