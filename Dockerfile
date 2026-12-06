@@ -21,6 +21,13 @@ RUN npm ci --omit=dev --ignore-scripts \
     && rm -rf node_modules/prisma node_modules/.bin/prisma
 RUN if [ -x node_modules/.bin/prisma ]; then echo "Prisma CLI must not be in production dependencies" >&2; exit 1; fi
 
+# Explicit Render target: includes the Prisma CLI and migration history.
+FROM build AS paas
+ENV NODE_ENV=production
+USER node
+EXPOSE 3000
+CMD ["sh", "scripts/start-paas.sh"]
+
 FROM node:24.14.0-alpine3.22 AS production
 ENV NODE_ENV=production
 WORKDIR /app

@@ -783,3 +783,18 @@ La API y los workers arrancan después de aplicar las migraciones. PostgreSQL
 se mantiene en la red interna de Compose. La API se publica en loopback para
 el proxy HTTPS, con `API_HOST_PORT=3000` por defecto. Los workers de expiración
 y correo ejecutan sus lotes en bucle. La simulación QR queda desactivada.
+
+
+## Render: imagen de arranque PaaS (propuesta para revisión)
+
+El target Docker `paas` incluye la CLI de Prisma, el esquema, las migraciones y el código compilado. Su entrada ejecuta `db:migrate:deploy`, `db:seed:prod` y `start:prod` en ese orden; un error detiene el proceso. Compilar con `docker build --target paas`. El target predeterminado `production` sigue sin CLI ni migraciones. Antes de usar Render hay que confirmar que su método de build permita seleccionar `paas`; no se ha verificado el despliegue. Prisma serializa migraciones mediante bloqueo de base de datos y el seed usa bloqueo transaccional; no garantiza disponibilidad durante fallos de red o migraciones incompatibles. Evita despliegues simultáneos hasta probar el comportamiento en el proveedor.
+
+El seed exige `NODE_ENV=production`, `SEED_ADMIN_EMAIL` y `SEED_ADMIN_PASSWORD` (16–128 caracteres), además de las variables comunes de API. Crea el administrador inicial si falta, no rota su contraseña y rechaza una identidad ya registrada como cliente; crea ajustes y categorías ausentes, sin restaurar datos demo. El arranque requiere estas variables en cada reinicio. Protege los valores en el almacén de secretos del proveedor y verifica los respaldos antes de migrar.
+
+### Límites de producción por resolver
+
+`QR_MOCK_ENABLED=true` no habilita QR en producción: el proveedor rechaza la creación y la simulación. La prueba E2E prevista con QR mock requiere una decisión y controles explícitos o un entorno aislado; no modificar esta barrera como solución implícita. Stripe solo se usa para conciliación heredada.
+
+El proceso web no programa tareas. `orders:expire` y `mail:dispatch` requieren un ejecutor periódico externo verificable; no se ha confirmado un scheduler gratuito en Render. Sin expiración se retrasa la liberación de inventario; sin correo los mensajes permanecen pendientes. La recomendación inicial es cada minuto, con supervisión de backlog, reintentos y solapamientos; validar bloqueos y capacidad del ejecutor antes de activarlo. El correo usa `FOR UPDATE SKIP LOCKED`, lotes de hasta 10 y entrega al menos una vez: puede duplicarse tras una caída. Sin SMTP válido el dispatcher falla sin marcar mensajes enviados; el mock no está permitido en producción.
+
+Variables de configuración para verificar contra la topología real: `DATABASE_URL` PostgreSQL con TLS de Neon, `NODE_ENV=production`, `PORT` asignado por Render, `JWT_SECRET` de al menos 32 caracteres, `CORS_ORIGIN` exacto del frontend y `TRUST_PROXY_HOPS` explícito según los saltos comprobados. `COOKIE_DOMAIN` es opcional y omitido mantiene host-only; `QR_MOCK_ENABLED` es opcional y no activa producción. `MAIL_FROM`, `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD` y `SMTP_PORT` (por defecto 465, TLS implícito) son necesarios para enviar correos. `MAIL_TRANSPORT=mock` solo funciona fuera de producción. Las variables de seed pertenecen al entorno privado de arranque; `API_ORIGIN` pertenece a Pages y debe ser el origen exacto indicado en el plan. Las claves Stripe solo corresponden a conciliación heredada. No se han verificado conectividad Neon, saltos proxy, cookies ni CORS de producción.
