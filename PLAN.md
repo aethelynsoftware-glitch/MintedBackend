@@ -3,6 +3,8 @@
 Las tareas permanecen pendientes hasta disponer de evidencia y PRs revisados. Coordinar cambios entre ambos repositorios y validar cada uno con los comandos de AGENTS.md.
 
 ## Fase 1: proxy y arranque PaaS
+
+Avance backend: target PaaS propuesto con migración y seed secuenciales; las pruebas locales y limitaciones del proveedor se registran en STATUS.md.
 - [ ] Frontend: verificar y blindar functions/api/[[path]].js para el origen exacto https://mintedbackend.onrender.com, rutas /api/*, métodos, query y body; rechazar destinos y redirecciones inseguras, y evitar caché de respuestas sensibles.
 - [ ] Frontend: probar reenvío de Cookie, múltiples Set-Cookie independientes, X-CSRF-Token, X-Order-Access-Token e Idempotency-Key en el runtime de Pages; cubrir errores, timeout y cabeceras de IP falsificadas. Confirmar compatibilidad de getAll/getSetCookie en el runtime real.
 - [ ] Backend: diseñar arranque PaaS para Render Free que ejecute en orden prisma migrate deploy, db:seed:prod idempotente y start:prod, deteniéndose ante errores; evitar carreras y cambios destructivos. Verificar que el método de despliegue elegido disponga de Prisma CLI, esquema y migraciones: la imagen production actual no los incluye.
