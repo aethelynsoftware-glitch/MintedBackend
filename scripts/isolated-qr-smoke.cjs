@@ -3,6 +3,10 @@ const base = 'http://127.0.0.1:3000';
 const fail = (phase) => { throw new Error(phase); };
 
 async function main() {
+  const database = new URL(process.env.DATABASE_URL || 'invalid:');
+  if (process.env.NODE_ENV !== 'test' || process.env.MINTED_ISOLATED_QR_HARNESS !== 'true'
+      || database.hostname !== '127.0.0.1' || database.port !== '5432'
+      || !/^\/minted_qr_[a-f0-9]{16}$/.test(database.pathname)) fail('harness');
   let response = await fetch(`${base}/api/v1/auth/csrf`);
   const csrfCookies = response.headers.getSetCookie();
   const csrf = await response.json();
