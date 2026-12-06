@@ -1,6 +1,6 @@
 # Estado MINTED — Backend
 
-Estado: **READY_FOR_BUILDER** (gobernanza inicial; implementación y validación pendientes).
+Estado: **READY_FOR_REVIEW** (propuesta QR local; revisión y despliegue pendientes).
 
 Commit base de main inspeccionado, anterior a la inicialización de gobernanza: `18104397022ccdf497a9d651bdfcfa1af84fd89d`. El commit que contiene este archivo se identifica con `git log -1 -- STATUS.md`.
 
@@ -15,3 +15,8 @@ Commit base de main inspeccionado, anterior a la inicialización de gobernanza: 
 - Continuar Fases 2 y 3 según PLAN.md. No asumir credenciales SMTP, disponibilidad de cron, despliegue o E2E sin evidencia.
 
 Bloqueos conocidos: ninguno para comenzar la implementación; acceso a proveedores y credenciales serán necesarios para verificación real de despliegue. No compartir secretos.
+
+## Propuesta QR local — READY_FOR_REVIEW
+- Rama separada de prueba local: PostgreSQL efímero, migraciones y fixture sintético; API en `NODE_ENV=test` con QR mock, cookies Secure y sin seed productivo, Stripe ni correo real.
+- `npm ci`, generación de Prisma, lint, typecheck, build y test pasaron (18 suites, 67 pruebas). `sh scripts/isolated-qr-local.sh --smoke` pasó las comprobaciones de cookies, QR, idempotencia, acceso, inventario y eventos; el primer fixture falló al tratar los ajustes creados por una migración como datos ajenos y se corrigió la comprobación.
+- Las verificaciones locales no prueban Pages ni producción y QA debe revisar el PR de forma independiente. Continúan pendientes los accesos y recursos aislados para la prueba remota.
