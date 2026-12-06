@@ -13,7 +13,7 @@ permissions:
 jobs:
   checks:
     name: ${{ matrix.check }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -45,7 +45,7 @@ jobs:
 
   postgres-integration:
     name: postgres-integration
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     container: node@sha256:5a593d74b632d1c6f816457477b6819760e13624455d587eef0fa418c8d0777b # 24.14.0
     services:

@@ -1,6 +1,6 @@
 # Backend CI
 
-El workflow `checks.yml` propone checks de lint, tipos, build y test con Node 24.14.0 y generación Prisma. Un job adicional usa PostgreSQL efímero y datos sintéticos para las pruebas de constraints y QR. Ese PostgreSQL usa autenticación `trust` únicamente en la red temporal del job y no publica puertos; no usar esa configuración para servicios reales. El job no recibe secretos, credenciales ni datos de producción, no ejecuta el seed y elimina sus contenedores al terminar mediante el runner.
+El workflow `checks.yml` propone checks de lint, tipos, build y test con Node 24.14.0 y generación Prisma. El runner usa la etiqueta `ubuntu-24.04`, cuya imagen recibe actualizaciones y no es inmutable. Un job adicional usa PostgreSQL efímero y datos sintéticos para las pruebas de constraints y QR. Ese PostgreSQL usa autenticación `trust` únicamente en la red temporal del job y no publica puertos; no usar esa configuración para servicios reales. El job no recibe secretos, credenciales ni datos de producción, no ejecuta el seed y elimina sus contenedores al terminar mediante el runner.
 
 El archivo E2E existente establece internamente `NODE_ENV=development` y valores ficticios de Stripe para sus fixtures, aunque el job arranque en `test`. El filtro solo selecciona casos QR; esta ejecución no verifica cookies `Secure` en modo test ni acceso al runtime de Pages y no usa credenciales reales.
 
