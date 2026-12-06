@@ -1,0 +1,93 @@
+name: Checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [lint, typecheck, build, test]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.14.0
+      - run: npm ci
+      - name: Generate Prisma client without connecting to a database
+        run: npm run db:generate
+        env:
+          DATABASE_URL: postgresql://fixture@127.0.0.1:5432/minted_test?schema=public
+      - if: matrix.check != 'test'
+        run: npm run ${{ matrix.check }}
+      - name: Unit tests (sanitized summary)
+        if: matrix.check == 'test'
+        run: |
+          if npm test > "$RUNNER_TEMP/minted-unit.log" 2>&1; then
+            grep -E '^Test Suites:|^Tests:' "$RUNNER_TEMP/minted-unit.log" || true
+          else
+            echo 'Unit tests failed; reproduce locally for sanitized diagnostics.' >&2
+            exit 1
+          fi
+
+  postgres-integration:
+    name: postgres-integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: node@sha256:5a593d74b632d1c6f816457477b6819760e13624455d587eef0fa418c8d0777b # 24.14.0
+    services:
+      postgres:
+        image: postgres@sha256:4e6e670bb069649261c9c18031f0aded7bb249a5b6664ddec29c013a89310d50
+        env:
+          POSTGRES_USER: minted_ci
+          POSTGRES_DB: minted_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U minted_ci -d minted_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://minted_ci@postgres:5432/minted_test?schema=public
+      TEST_DATABASE_URL: postgresql://minted_ci@postgres:5432/minted_test?schema=public
+      CORS_ORIGIN: http://127.0.0.1:5173
+      TRUST_PROXY_HOPS: '0'
+      STRIPE_LEGACY_ENABLED: 'false'
+      DEMO_RESET_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: npm ci
+      - name: Generate isolated test signing key
+        run: node -e 'require("node:fs").appendFileSync(process.env.GITHUB_ENV, "JWT_SECRET=" + require("node:crypto").randomBytes(32).toString("hex") + "\n")'
+      - run: npm run db:generate
+      - run: npm run db:migrate:deploy
+      - name: Database integration tests (sanitized summary)
+        run: |
+          if npm run test:db:integration > "$RUNNER_TEMP/minted-db.log" 2>&1; then
+            grep -E '^Test Suites:|^Tests:' "$RUNNER_TEMP/minted-db.log" || true
+          else
+            echo 'Database tests failed; reproduce locally for sanitized diagnostics.' >&2
+            exit 1
+          fi
+      - name: Isolated QR integration tests (sanitized summary)
+        run: |
+          if npm run test:e2e -- --runInBand orders-postgres.e2e-spec.ts -t QR > "$RUNNER_TEMP/minted-qr.log" 2>&1; then
+            grep -E '^Test Suites:|^Tests:' "$RUNNER_TEMP/minted-qr.log" || true
+          else
+            echo 'QR tests failed; reproduce locally for sanitized diagnostics.' >&2
+            exit 1
+          fi
