@@ -783,17 +783,3 @@ La API y los workers arrancan después de aplicar las migraciones. PostgreSQL
 se mantiene en la red interna de Compose. La API se publica en loopback para
 el proxy HTTPS, con `API_HOST_PORT=3000` por defecto. Los workers de expiración
 y correo ejecutan sus lotes en bucle. La simulación QR queda desactivada.
-
-## Entorno QR local y efímero
-
-Para verificar el modo de prueba sin credenciales ni datos reales, desde este repositorio usa Docker local, Node y curl:
-
-```sh
-sh scripts/isolated-qr-local.sh --smoke
-```
-
-El comando construye el target Docker `migration`, crea un PostgreSQL nuevo sin publicar su puerto, aplica las migraciones y añade un producto sintético a una base de nombre aleatorio. La API se ejecuta en `NODE_ENV=test` con `QR_MOCK_ENABLED=true`, cookies `Secure`, Stripe legado y demo reset deshabilitados, sin correo ni seed productivo. El smoke comprueba CSRF, cookies, pedido QR, idempotencia, acceso denegado sin token, aprobación mock, inventario y número de eventos; no imprime tokens o cookies.
-
-Sin `--smoke`, el comando mantiene la API accesible solo mediante un puerto aleatorio de `127.0.0.1` hasta Ctrl+C. El fixture permite una compra de invitado, no crea un administrador ni habilita envío de correo. Los navegadores suelen tratar loopback como contexto seguro, pero esto no reemplaza verificar cookies mediante HTTPS en Pages. No utilizar este entorno para datos reales ni exponer su puerto por proxy o túnel.
-
-El script rechaza Docker remoto, genera sus propias credenciales y URL y no acepta una base proporcionada por el usuario. Los contenedores sin volúmenes se eliminan al detenerse; el tag de imagen local permanece. Una terminación forzosa o caída de Docker puede impedir la limpieza automática: inspeccionar los recursos locales antes de una limpieza manual autorizada. El fixture SQL tiene comprobaciones adicionales de nombre y estado inicial, pero no debe ejecutarse de forma independiente ni contra otra base. Esta prueba local no verifica Pages, proveedores, políticas de acceso ni el despliegue real; producción mantiene QR mock deshabilitado.
