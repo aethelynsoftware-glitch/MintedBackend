@@ -1,3 +1,5 @@
+> **Staging QR — READY_FOR_REVIEW:** propuesta de ingreso separada; revisión independiente, aislamiento de Neon y pruebas de proveedor pendientes. La validación local usó PostgreSQL efímero; no se aplicaron migraciones en Neon ni se desplegó staging. Ver `docs/staging-qr-proposal.md`.
+
 # Estado MINTED — Backend
 
 Estado: **READY_FOR_BUILDER** (gobernanza inicial; implementación y validación pendientes).

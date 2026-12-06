@@ -15,6 +15,8 @@ Las tareas permanecen pendientes hasta disponer de evidencia y PRs revisados. Co
 - [ ] Verificar que la conexión Neon y el proxy de confianza correspondan a la topología real, y que la configuración de cookies y CORS funcione desde el dominio Pages de producción.
 
 ## Fase 3: verificación E2E
+
+Propuesta staging QR: revisar `docs/staging-qr-proposal.md` y la puerta de ingreso del entrypoint separado; la identidad de Neon, el proxy Pages autenticado y el fixture remoto siguen sin verificar. No implica despliegue ni finalización de QA.
 - [ ] QA: comprobar despliegues y /health (incluida conexión a base de datos), estado y logs saneados; registrar URLs, versiones y fecha.
 - [ ] QA: comprobar CSRF, cookies y login admin de aethelynsoftware@gmail.com sin registrar credenciales ni tokens, además de acceso denegado cuando corresponda.
 - [ ] QA: comprobar catálogo, carrito y creación de orden mediante el dominio Pages, con idempotencia e inventario y QR mock; usar datos y producto de prueba acordados, sin cobro real. Verificar o limpiar los datos de prueba mediante un procedimiento seguro y autorizado.
